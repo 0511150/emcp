@@ -26,6 +26,8 @@ public readonly record struct CellStyle(string AnsiPrefix)
     public static readonly CellStyle ModalBg = new("\x1b[0;97;40m");
     public static readonly CellStyle ModalBorder = new("\x1b[0;1;36;40m");
     public static readonly CellStyle ModalSelected = new("\x1b[0;1;30;46m");
+    public static readonly CellStyle ModalInput = new("\x1b[0;97;100m");
+    public static readonly CellStyle ModalInputPlaceholder = new("\x1b[0;37;100m");
 }
 
 /// <summary>

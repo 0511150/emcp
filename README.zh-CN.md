@@ -62,6 +62,6 @@ curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
 | `↑` `↓` | 上下选择 |
 | `←` `→` / `Tab` | 切换页面（MCP 列表 / 组网 / 系统） |
 | `Enter` | 打开挂载与操作菜单，或执行当前选项 |
-| `a` | 添加本机 MCP 或添加直连对端 |
+| `a` | 添加本机 MCP 或连接 EasyTier 组网 |
 | `Esc` | 关闭弹窗 |
 | `Ctrl+C` | 退出 |

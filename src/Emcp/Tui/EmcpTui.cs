@@ -49,7 +49,6 @@ public sealed class EmcpTui
         None,
         McpActions,
         AddMcp,
-        AddPeer,
         ConnectNetwork,
         Inspect
     }
@@ -179,7 +178,7 @@ public sealed class EmcpTui
                 return;
             case ConsoleKey.A:
                 if (_tab == TuiTab.Mcps) OpenAddMcpModal();
-                else if (_tab == TuiTab.Network) OpenAddPeerModal();
+                else if (_tab == TuiTab.Network) OpenConnectNetworkModal();
                 return;
             case ConsoleKey.Enter:
                 await ExecuteCurrentSelectionAsync(ct).ConfigureAwait(false);
@@ -269,7 +268,6 @@ public sealed class EmcpTui
                     SetStatus(T($"Stopped EasyTier network '{managed[0].Config.Name}'", $"已停止 EasyTier 组网「{managed[0].Config.Name}」"));
                 }
             }
-            else if (act.Id == "add_peer") OpenAddPeerModal();
             else if (act.Id == "refresh")
             {
                 _engine.Network.RefreshSnapshot();
@@ -283,12 +281,6 @@ public sealed class EmcpTui
                 bool trusted = _engine.Network.ToggleNetworkTrust(netId);
                 await _engine.SyncGatewayAsync().ConfigureAwait(false);
                 SetStatus(T($"Trust updated: {(trusted ? "TRUSTED" : "UNTRUSTED")}", $"信任状态已更新：{(trusted ? "已信任" : "未信任")}"));
-            }
-            else if (act.Id.StartsWith("del_peer:", StringComparison.Ordinal))
-            {
-                var ip = act.Id["del_peer:".Length..];
-                var (ok, _) = _engine.RemoveManualPeer(ip);
-                SetStatus(T($"Removed peer {ip}", $"已移除对端 {ip}"), !ok);
             }
             return;
         }
@@ -341,17 +333,12 @@ public sealed class EmcpTui
         var managed = _engine.Network.GetManagedNetworks();
         if (managed.Count > 0)
             list.Add(new("stop", T($"■ Stop Network ({managed[0].Config.Name})", $"■ 停止托管组网（{managed[0].Config.Name}）")));
-        list.Add(new("add_peer", T("+ Add Direct Peer IP", "+ 添加直连对端 IP")));
         list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
 
         foreach (var n in _engine.Network.GetNetworksSnapshot())
         {
             var trust = n.Trusted ? T("TRUSTED", "已信任") : T("UNTRUSTED", "未信任");
             list.Add(new("trust:" + n.NetworkId, $"{n.DisplayName} ({n.Ipv4}) [{trust}]"));
-        }
-        foreach (var ip in _engine.ManualPeers)
-        {
-            list.Add(new("del_peer:" + ip, T($"× Remove Peer {ip}", $"× 移除直连对端 {ip}")));
         }
         return list;
     }
@@ -423,14 +410,6 @@ public sealed class EmcpTui
         ];
         _formFieldIndex = 0;
         _modal = ModalKind.AddMcp;
-    }
-
-    private void OpenAddPeerModal()
-    {
-        _modalTitle = T("Add Direct Peer", "添加直连对端");
-        _formFields = [(T("Peer IPv4", "对端 IPv4 地址"), "", T("e.g. 10.10.10.2", "例如 10.10.10.2"))];
-        _formFieldIndex = 0;
-        _modal = ModalKind.AddPeer;
     }
 
     private void OpenConnectNetworkModal()
@@ -584,7 +563,6 @@ public sealed class EmcpTui
                 return;
 
             case ModalKind.AddMcp:
-            case ModalKind.AddPeer:
             case ModalKind.ConnectNetwork:
                 await HandleFormModalKeyAsync(key, ct).ConfigureAwait(false);
                 return;
@@ -641,13 +619,6 @@ public sealed class EmcpTui
                 : McpDefinition.ForCommand(SplitCommandLine(target)[0], SplitCommandLine(target).Skip(1));
             var (ok, msg) = _engine.AddLocalMcp(name, def);
             SetStatus(ok ? T($"Added '{name}'", $"已添加「{name}」") : msg, !ok);
-            if (ok) _modal = ModalKind.None;
-        }
-        else if (_modal == ModalKind.AddPeer)
-        {
-            var ip = _formFields[0].Value.Trim();
-            var (ok, msg) = _engine.AddManualPeer(ip);
-            SetStatus(ok ? T($"Added peer {ip}", $"已添加直连对端 {ip}") : msg, !ok);
             if (ok) _modal = ModalKind.None;
         }
         else if (_modal == ModalKind.ConnectNetwork)
@@ -1144,7 +1115,6 @@ public sealed class EmcpTui
                 break;
 
             case ModalKind.AddMcp:
-            case ModalKind.AddPeer:
             case ModalKind.ConnectNetwork:
                 buf.WriteText(mx + 2, my + 1, T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   回车 提交   Esc 取消"), CellStyle.Dim, innerW);
                 for (int i = 0; i < _formFields.Count; i++)
@@ -1153,13 +1123,23 @@ public sealed class EmcpTui
                     if (fy + 1 >= my + mh - 1) break;
                     var f = _formFields[i];
                     bool active = i == _formFieldIndex;
-                    buf.WriteText(mx + 2, fy, f.Label + ":", active ? CellStyle.BoldCyan : CellStyle.ModalBg, innerW);
+                    var labelPrefix = active ? "▸ " : "  ";
+                    buf.WriteText(mx + 2, fy, labelPrefix + f.Label + ":", active ? CellStyle.BoldCyan : CellStyle.ModalBg, innerW);
+
+                    var boxStyle = active ? CellStyle.ModalSelected : CellStyle.ModalInput;
+                    var textStyle = active
+                        ? CellStyle.ModalSelected
+                        : string.IsNullOrEmpty(f.Value) ? CellStyle.ModalInputPlaceholder : CellStyle.ModalInput;
+                    buf.FillRect(mx + 2, fy + 1, innerW, 1, boxStyle);
+                    buf.WriteText(mx + 2, fy + 1, "[", boxStyle, 1);
+                    if (innerW >= 2)
+                        buf.WriteText(mx + 2 + innerW - 1, fy + 1, "]", boxStyle, 1);
+
                     var display = string.IsNullOrEmpty(f.Value)
                         ? (active ? "▏" + f.Placeholder : f.Placeholder)
                         : (active ? f.Value + "▏" : f.Value);
-                    var style = active ? CellStyle.ModalSelected : string.IsNullOrEmpty(f.Value) ? CellStyle.Dim : CellStyle.ModalBg;
-                    if (active) buf.FillRect(mx + 2, fy + 1, innerW, 1, CellStyle.ModalSelected);
-                    buf.WriteText(mx + 2, fy + 1, display, style, innerW);
+                    int contentW = Math.Max(1, innerW - 4);
+                    buf.WriteText(mx + 4, fy + 1, display, textStyle, contentW);
                 }
                 break;
         }

@@ -47,7 +47,6 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
 
     private List<HostNetworkStatus> _networks = [];
     private List<HostPeerInfo> _peers = [];
-    private List<string> _manualPeers = [];
     private HashSet<string> _untrustedNetworkIds = new(StringComparer.Ordinal);
     private bool _customTopology;
     private Task? _pollTask;
@@ -87,20 +86,6 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     public IReadOnlyList<IPAddress> ListeningAddresses => _portGateway.ListeningAddresses;
     public string? EasyTierCorePath => ResolveEasyTierBinary("easytier-core");
     public string? EasyTierCliPath => ResolveEasyTierBinary("easytier-cli");
-
-    public void SetManualPeers(IEnumerable<string> ips)
-    {
-        lock (_lock)
-        {
-            _manualPeers = ips
-                .Select(s => s.Trim())
-                .Where(s => IPAddress.TryParse(s, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork)
-                .Distinct(StringComparer.Ordinal)
-                .ToList();
-        }
-        RefreshSnapshot();
-        if (_started && _enableNetworkServices) _ = _discovery.BroadcastOnceAsync();
-    }
 
     public void SetUntrustedNetworks(IEnumerable<string> networkIds)
     {
@@ -189,29 +174,6 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             {
                 if (string.IsNullOrWhiteSpace(networkId) || string.Equals(p.NetworkId, networkId, StringComparison.Ordinal))
                     result.Add(p);
-            }
-            // 将手动指定的对端 IP 附到所有运行中的网络，便于广播 host.discovery
-            if (_manualPeers.Count > 0)
-            {
-                var nets = string.IsNullOrWhiteSpace(networkId)
-                    ? _networks.Where(n => n.Running).ToList()
-                    : _networks.Where(n => n.Running && n.NetworkId == networkId).ToList();
-                foreach (var n in nets)
-                {
-                    foreach (var ip in _manualPeers)
-                    {
-                        if (string.Equals(HostNetworks.StripPrefix(n.Ipv4), ip, StringComparison.Ordinal)) continue;
-                        if (result.Any(x => x.NetworkId == n.NetworkId && HostNetworks.StripPrefix(x.Ipv4) == ip)) continue;
-                        result.Add(new HostPeerInfo
-                        {
-                            NetworkId = n.NetworkId,
-                            Ipv4 = ip,
-                            Hostname = ip,
-                            RouteType = "direct",
-                            LatencyMs = "-"
-                        });
-                    }
-                }
             }
             return result;
         }

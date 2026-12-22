@@ -22,7 +22,6 @@ public sealed class EmcpSettings
     public int ClaudeGatewayPort { get; set; }
     public Dictionary<string, McpDefinition> ClaudeBackends { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, DateTimeOffset> ClaudeBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
-    public List<string> ManualPeers { get; set; } = [];
     public List<string> UntrustedNetworks { get; set; } = [];
     public List<EmcpNetworkConfig> SavedNetworks { get; set; } = [];
     public bool AutoRegisterGateways { get; set; } = true;
@@ -38,7 +37,6 @@ public sealed class EmcpSettings
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, DateTimeOffset>(ClaudeBackendTimestamps, StringComparer.Ordinal);
         if (ClaudeGatewayPort is < 1024 or > 65535) ClaudeGatewayPort = 0;
-        ManualPeers ??= [];
         UntrustedNetworks ??= [];
         SavedNetworks ??= [];
     }
@@ -166,7 +164,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         _network = new StandaloneNetworkHost(msg => Log("NET", msg), gatewayPort, enableNetworkServices);
         _gateway = new Gateway(this, catalogPort: gatewayPort, deferCatalog: true);
 
-        _network.SetManualPeers(_settings.ManualPeers);
         _network.SetUntrustedNetworks(_settings.UntrustedNetworks);
         _network.NetworksChanged += () =>
         {
@@ -1061,11 +1058,9 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     {
         var networks = _network.GetNetworksSnapshot();
         List<ServicePeerInfo> peers;
-        List<string> manualPeers;
         lock (_lock)
         {
             peers = [.. _servicePeers];
-            manualPeers = [.. _settings.ManualPeers];
         }
 
         var targets = new Dictionary<string, (string Ip, bool ViaGateway, string NetId, string NetName, string Hostname)>(StringComparer.Ordinal);
@@ -1077,13 +1072,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
             if (string.IsNullOrEmpty(ip)) continue;
             targets.TryAdd(id, (ip, PortGatewayClient.UsesGateway(p), p.NetworkId, p.NetworkName, p.Hostname));
-        }
-
-        // 手动添加的直连对端 IP
-        foreach (var ip in manualPeers)
-        {
-            if (targets.Values.Any(t => t.Ip == ip)) continue;
-            targets["manual:" + ip] = (ip, true, "manual", "Manual", ip);
         }
 
         lock (_lock)
@@ -1149,36 +1137,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         NotifyChanged();
     }
 
-    public (bool Ok, string Message) AddManualPeer(string ip)
-    {
-        ip = ip.Trim();
-        if (!IPAddress.TryParse(ip, out var parsed) || parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
-            return (false, "Invalid IPv4 address");
-        lock (_lock)
-        {
-            if (!_settings.ManualPeers.Contains(ip, StringComparer.Ordinal))
-                _settings.ManualPeers.Add(ip);
-        }
-        _network.SetManualPeers(_settings.ManualPeers);
-        SaveSettings();
-        _ = RefreshRemotesAsync();
-        Log("NET", $"Added direct peer {ip}");
-        return (true, $"Added peer {ip}");
-    }
-
-    public (bool Ok, string Message) RemoveManualPeer(string ip)
-    {
-        lock (_lock)
-        {
-            _settings.ManualPeers.RemoveAll(x => string.Equals(x, ip, StringComparison.Ordinal));
-            _remotes.Remove("manual:" + ip);
-        }
-        _network.SetManualPeers(_settings.ManualPeers);
-        SaveSettings();
-        NotifyChanged();
-        return (true, $"Removed peer {ip}");
-    }
-
     public string CycleCliDisplayMode()
     {
         string next;
@@ -1242,11 +1200,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         get { lock (_lock) return (_settings.Core.PortStart, _settings.Core.PortEnd); }
     }
 
-    public IReadOnlyList<string> ManualPeers
-    {
-        get { lock (_lock) return [.. _settings.ManualPeers]; }
-    }
-
     public IReadOnlyList<EmcpNetworkConfig> SavedNetworks
     {
         get { lock (_lock) return [.. _settings.SavedNetworks]; }
@@ -1278,7 +1231,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         if (HostNetworks.IsTrustedAddress(networks, norm)) return true;
         lock (_lock)
         {
-            if (_settings.ManualPeers.Contains(text, StringComparer.Ordinal)) return true;
             return _servicePeers.Any(p => HostNetworks.StripPrefix(p.Ipv4) == text && HostNetworks.IsTrustedNetwork(networks, p.NetworkId));
         }
     }

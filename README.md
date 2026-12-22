@@ -66,6 +66,6 @@ emcp
 | `↑` `↓` | Move selection |
 | `←` `→` / `Tab` | Switch views (MCPs / Network / System) |
 | `Enter` | Open action / mount menu, or run selected action |
-| `a` | Add a local MCP server or a direct peer |
+| `a` | Add a local MCP server or connect an EasyTier network |
 | `Esc` | Close popup |
 | `Ctrl+C` | Exit |

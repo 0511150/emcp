@@ -266,11 +266,23 @@ public sealed class EmcpTests
         Assert.Contains("Mount & Actions", mountFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // Pressing 'q' must NOT quit; RightArrow switches tab
+        // Pressing 'q' must NOT quit; RightArrow switches tab to Network
         await tui.HandleKeyAsync(new ConsoleKeyInfo('q', ConsoleKey.Q, false, false, false));
         Assert.Equal(TuiTab.Mcps, tui.CurrentTab);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         Assert.Equal(TuiTab.Network, tui.CurrentTab);
+
+        // Network tab must include Connect EasyTier Network and NOT Direct Peer IP
+        var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Connect EasyTier Network", netFrame);
+        Assert.DoesNotContain("Direct Peer", netFrame);
+
+        // Open Connect EasyTier Network modal and verify unselected Peer Node URL has visible [ ... ] input box boundaries
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Peer Node URL:", connectFrame);
+        Assert.Contains("[ tcp://public.easytier.top:11010", connectFrame);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
         // Chinese rendering
         EmcpLang.SetLanguage("zh");
