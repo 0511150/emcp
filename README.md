@@ -18,7 +18,7 @@ It also **interoperates with the MCP Share plugin in EasyTier-With-Extension** �
 ## Features
 
 - **Unified AI Tool Management**
-  Automatically detects and manages **Claude Code, Codex, Antigravity, Gemini CLI, OpenCode, Kimi Code, MiniMax Code, Grok Build, and DeepSeek Harness** from one place — toggle mounts with a keypress instead of hand-editing config files.
+  Automatically detects and manages **Claude Code, Codex, Antigravity, OpenCode, Kimi Code, MiniMax Code, Grok Build, and DeepSeek Harness** from one place — toggle mounts with a keypress instead of hand-editing config files.
 - **Cross-Device MCP & Shell Sharing**
   Share MCP servers, CLI tools, or shell access configured on one machine so other trusted devices on your network can discover and mount them directly.
 - **Hot-Reload Without Restarting**

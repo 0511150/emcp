@@ -37,10 +37,18 @@ jobs:
             --self-contained true \
             -p:PublishSingleFile=true \
             -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=true \
+            -p:InvariantGlobalization=true \
             -p:DebugType=none \
             -o out/${{ matrix.rid }}
           cp out/${{ matrix.rid }}/emcp emcp-${{ matrix.rid }}
           chmod +x emcp-${{ matrix.rid }}
+
+      - name: Verify no ICU dependency (${{ matrix.rid }})
+        if: matrix.rid == 'linux-x64'
+        run: |
+          ./emcp-linux-x64 --version
+          ! ldd ./emcp-linux-x64 | grep -qi libicu
 
       - uses: actions/upload-artifact@v4
         with:

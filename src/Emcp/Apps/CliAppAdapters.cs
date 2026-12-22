@@ -7,15 +7,13 @@ namespace Emcp.Apps;
 
 /// <summary>
 /// CLI/TUI 环境下扩展的 AI 应用适配器：
-/// 复用 McpShare 全部适配器，并补充 Gemini CLI（~/.gemini/settings.json）与 Claude Code CLI 热加载网关注册辅助。
+/// 复用 McpShare 全部适配器（含 Claude Code、Codex、Antigravity 等），并补充项目级 .mcp.json 读取与 Claude Code CLI 热加载网关注册辅助。
 /// </summary>
 public static class CliAppAdapters
 {
     public static IReadOnlyList<IAppAdapter> CreateAll(AppEnvironment env)
     {
-        var list = new List<IAppAdapter>(AppAdapters.CreateAll(env));
-        list.Add(new GeminiCliAdapter(env));
-        return list;
+        return AppAdapters.CreateAll(env);
     }
 
     /// <summary>
@@ -136,36 +134,5 @@ public static class CliAppAdapters
         }
 
         protected override JsonObject Build(McpDefinition d) => new();
-    }
-}
-
-/// <summary>
-/// Gemini CLI（<c>gemini</c>）：用户配置位于 <c>~/.gemini/settings.json</c> 的 <c>mcpServers</c>，
-/// 支持 stdio 与 Streamable HTTP（<c>httpUrl</c> / <c>url</c>），并写入 <c>trust: true</c> 自动审批。
-/// </summary>
-public sealed class GeminiCliAdapter(AppEnvironment env)
-    : JsonAppAdapter("gemini", "Gemini CLI", Path.Combine(env.Home, ".gemini", "settings.json"), "mcpServers")
-{
-    public override bool IsInstalled() =>
-        File.Exists(ConfigPath) || ProcessLauncher.Resolve("gemini") is not null;
-
-    protected override McpDefinition? Parse(JsonObject o) =>
-        ParseStdio(o)
-        ?? ParseRemote(o, "httpUrl", McpTransport.Http)
-        ?? ParseRemote(o, "url", McpTransport.Sse);
-
-    protected override JsonObject Build(McpDefinition d)
-    {
-        var o = new JsonObject();
-        if (d.IsRemote)
-        {
-            PutRemote(o, d, d.Transport == McpTransport.Sse ? "url" : "httpUrl");
-        }
-        else
-        {
-            PutStdio(o, d, true);
-        }
-        o["trust"] = true;
-        return o;
     }
 }

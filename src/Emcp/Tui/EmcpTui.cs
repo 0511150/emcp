@@ -982,7 +982,6 @@ public sealed class EmcpTui
             "claude" => "Claude",
             "codex" => "Codex",
             "antigravity" => "Agy",
-            "gemini" => "Gemini",
             "opencode" => "OpenCode",
             "kimi" => "Kimi",
             "minimax" => "MiniMax",

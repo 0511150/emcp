@@ -18,7 +18,7 @@
 ## 核心功能
 
 - **多端 AI 工具统一管理**
-  自动识别并集中管理本机的 **Claude Code、Codex、Antigravity、Gemini CLI、OpenCode、Kimi Code、MiniMax Code、Grok Build、DeepSeek Harness**，勾选即可完成写入或移除，告别手动改配置文件。
+  自动识别并集中管理本机的 **Claude Code、Codex、Antigravity、OpenCode、Kimi Code、MiniMax Code、Grok Build、DeepSeek Harness**，勾选即可完成写入或移除，告别手动改配置文件。
 - **跨设备一键共享与挂载**
   在一台设备上配好的 MCP、命令行工具或本机终端，组网内的其他设备可直接发现并挂载使用，无需重复安装环境。
 - **热加载，免重启生效**

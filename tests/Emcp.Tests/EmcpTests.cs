@@ -121,22 +121,37 @@ public sealed class EmcpTests
     }
 
     [Fact]
-    public void GeminiCliAdapter_AndProjectMcpJson_WorkCorrectly()
+    public async Task Antigravity_SupportedAndGeminiCliRemoved_AndProjectMcpJsonWorks()
     {
-        using var tmp = new TempDir("emcp-gemini-proj");
+        using var tmp = new TempDir("emcp-agy-proj");
         var env = MakeTempEnv(tmp.Path);
+        Directory.CreateDirectory(Path.Combine(env.Home, ".gemini", "config"));
 
-        var gemini = new GeminiCliAdapter(env);
-        gemini.Upsert("remote-tool", McpDefinition.ForUrl("http://10.10.10.2:65001/mcp"));
-        Assert.True(File.Exists(gemini.ConfigPath));
-        var raw = File.ReadAllText(gemini.ConfigPath);
-        Assert.Contains("\"httpUrl\": \"http://10.10.10.2:65001/mcp\"", raw);
-        Assert.Contains("\"trust\": true", raw);
+        var adapters = CliAppAdapters.CreateAll(env);
+        Assert.DoesNotContain(adapters, a => a.Id == "gemini");
+        Assert.Contains(adapters, a => a.Id == "antigravity");
 
-        var readBack = gemini.Read();
-        Assert.Single(readBack);
-        Assert.Equal("remote-tool", readBack[0].Name);
-        Assert.Equal("http://10.10.10.2:65001/mcp", readBack[0].Definition.Url);
+        await using var engine = new EmcpEngine(
+            dataDirectory: Path.Combine(tmp.Path, "data"),
+            env: env,
+            workingDirectory: tmp.Path,
+            enableNetworkServices: false);
+
+        engine.ReloadAllApps();
+        var (ok, _) = engine.MountToApp("antigravity", "remote-tool", McpDefinition.ForUrl("http://10.10.10.2:65001/mcp"), "copy");
+        Assert.True(ok);
+        Assert.True(engine.AntigravityGateway.Listening);
+        Assert.True(engine.AntigravityGateway.HasBackend("remote-tool"));
+
+        var agyConfig = Path.Combine(env.Home, ".gemini", "config", "mcp_config.json");
+        Assert.True(File.Exists(agyConfig));
+        var raw = File.ReadAllText(agyConfig);
+        Assert.Contains("\"url\": \"http://10.10.10.2:65001/mcp\"", raw);
+        Assert.Contains(AntigravityMcpGateway.ServerName, raw);
+
+        var (uok, _) = engine.UnmountFromApp("antigravity", "remote-tool");
+        Assert.True(uok);
+        Assert.False(engine.AntigravityGateway.HasBackend("remote-tool"));
 
         // 项目级 .mcp.json 探测
         var projPath = Path.Combine(tmp.Path, ".mcp.json");
@@ -273,6 +288,54 @@ public sealed class EmcpTests
         Assert.True(AutoUpdater.IsNewer("1.2.0", "1.0.9"));
         Assert.False(AutoUpdater.IsNewer("v1.0.0", "1.0.0"));
         Assert.False(AutoUpdater.IsNewer("v0.9.9", "1.0.0"));
+    }
+
+    [Fact]
+    public void EmcpLang_ResolveIsZh_WorksUnderInvariantGlobalization()
+    {
+        // Under InvariantGlobalization=true, uiCultureTwoLetter is ""
+        Assert.True(EmcpLang.ResolveIsZh(k => k == "LANG" ? "zh_CN.UTF-8" : null, ""));
+        Assert.True(EmcpLang.ResolveIsZh(k => k == "LC_ALL" ? "zh_TW.UTF-8" : null, ""));
+        Assert.True(EmcpLang.ResolveIsZh(k => k == "LC_MESSAGES" ? "zh_CN.utf8" : null, ""));
+        Assert.True(EmcpLang.ResolveIsZh(k => k == "LANGUAGE" ? "zh_CN:zh:en_US" : null, ""));
+        Assert.False(EmcpLang.ResolveIsZh(k => k == "LANG" ? "C.UTF-8" : null, ""));
+        Assert.False(EmcpLang.ResolveIsZh(k => k == "LANG" ? "POSIX" : null, ""));
+        Assert.False(EmcpLang.ResolveIsZh(k => k == "LANG" ? "en_US.UTF-8" : null, ""));
+        Assert.True(EmcpLang.ResolveIsZh(k => k == "EMCP_LANG" ? "zh" : (k == "LANG" ? "en_US.UTF-8" : null), ""));
+        Assert.False(EmcpLang.ResolveIsZh(_ => null, ""));
+    }
+
+    [Fact]
+    public void Emcp_RuntimeConfig_EnablesInvariantGlobalization_WithoutIcu()
+    {
+        var emcpAsmDir = Path.GetDirectoryName(typeof(EmcpEngine).Assembly.Location)!;
+        var runtimeConfig = Path.Combine(emcpAsmDir, "emcp.runtimeconfig.json");
+        Assert.True(File.Exists(runtimeConfig), $"Missing {runtimeConfig}");
+        var text = File.ReadAllText(runtimeConfig);
+        Assert.Contains("\"System.Globalization.Invariant\": true", text);
+    }
+
+    [Fact]
+    public void InstallScript_HasLfLineEndings_AndDependencyGuards()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var scriptPath = Path.Combine(repoRoot, "install.sh");
+        Assert.True(File.Exists(scriptPath), $"Missing {scriptPath}");
+        var content = File.ReadAllText(scriptPath);
+        Assert.DoesNotContain("\r\n", content);
+        Assert.Contains("musl", content);
+        Assert.Contains("/proc/[0-9]*/comm", content);
+        Assert.Contains("ca-certificates", content);
+        Assert.Contains("libstdc++6", content);
+        Assert.Contains("trap cleanup EXIT", content);
+        Assert.Contains("trap 'cleanup; exit 130' INT", content);
+        Assert.Contains("trap 'cleanup; exit 143' TERM", content);
+
+        // Ensure verification runs BEFORE atomic mv into ${INSTALL_DIR}/emcp
+        int verifyIdx = content.IndexOf("\"$TMP_BIN\" --version", StringComparison.Ordinal);
+        int moveIdx = content.IndexOf("mv -f \"$TMP_BIN\" \"${INSTALL_DIR}/emcp\"", StringComparison.Ordinal);
+        Assert.True(verifyIdx > 0, "Expected pre-install --version check on staged binary");
+        Assert.True(moveIdx > verifyIdx, "Expected atomic mv to happen only after --version succeeds");
     }
 
     [Fact]
