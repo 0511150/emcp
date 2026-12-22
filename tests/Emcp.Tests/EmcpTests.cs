@@ -235,6 +235,7 @@ public sealed class EmcpTests
     {
         Assert.Equal(4, ScreenBuffer.DisplayWidth("测试"));
         Assert.Equal(6, ScreenBuffer.DisplayWidth("A测试B"));
+        Assert.Equal(2, ScreenBuffer.RuneWidth(new System.Text.Rune(0x26A1))); // ⚡ Emoji_Presentation=Yes
         Assert.Equal("测试…", ScreenBuffer.Truncate("测试中文长度", 5));
 
         using var tmp = new TempDir("emcp-tui");
@@ -248,7 +249,7 @@ public sealed class EmcpTests
         engine.AddLocalMcp("中文服务-mcp", McpDefinition.ForUrl("http://127.0.0.1:18888/mcp"));
         var tui = new EmcpTui(engine);
 
-        // English rendering
+        // English rendering + ANSI diffing & no-\r\n verification
         EmcpLang.SetLanguage("en");
         foreach (var tab in Enum.GetValues<TuiTab>())
         {
@@ -257,7 +258,22 @@ public sealed class EmcpTests
             var lines = frame.ToPlainLines();
             Assert.Equal(28, lines.Length);
             Assert.Contains("emcp — A TUI for MCP sharing", lines[0]);
+
+            var ansi = frame.BuildAnsiFrame();
+            Assert.Contains("\x1b[?2026h", ansi);
+            Assert.Contains("\x1b[1;1H", ansi);
+            Assert.DoesNotContain("\r\n", ansi);
+
+            // Identical second frame must emit empty diff (zero redraw / zero flicker)
+            var frame2 = tui.RenderFrame(108, 28);
+            Assert.Equal(string.Empty, frame2.BuildAnsiFrame(frame));
         }
+
+        // System tab must render Run Hot-Reload Self-Test exactly once and avoid ⚡ width mismatch
+        tui.CurrentTab = TuiTab.System;
+        var sysText = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Equal(1, sysText.Split("Run Hot-Reload Self-Test", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("⚡", sysText);
 
         // Open Mount & Actions modal with Enter (EN)
         tui.CurrentTab = TuiTab.Mcps;

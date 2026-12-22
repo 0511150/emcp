@@ -88,8 +88,10 @@ public sealed class EmcpTui
 
         _running = true;
         int lastW = 0, lastH = 0;
+        ScreenBuffer? prevBuf = null;
 
-        Console.Write("\x1b[?1049h\x1b[?25l");
+        // Alternate screen + hide cursor + disable auto-wrap (DECAWM) to prevent bottom-line scrolling
+        Console.Write("\x1b[?1049h\x1b[?25l\x1b[?7l");
         try
         {
             while (_running && !ct.IsCancellationRequested)
@@ -100,13 +102,17 @@ public sealed class EmcpTui
                 {
                     lastW = w;
                     lastH = h;
+                    prevBuf = null;
                     Interlocked.Exchange(ref _dirty, 1);
                 }
 
                 if (Interlocked.Exchange(ref _dirty, 0) == 1)
                 {
                     var buf = RenderFrame(w, h);
-                    Console.Write(buf.BuildAnsiFrame());
+                    var ansi = buf.BuildAnsiFrame(prevBuf);
+                    if (ansi.Length > 0)
+                        Console.Write(ansi);
+                    prevBuf = buf;
                 }
 
                 if (Console.KeyAvailable)
@@ -124,7 +130,7 @@ public sealed class EmcpTui
         }
         finally
         {
-            Console.Write("\x1b[0m\x1b[?25h\x1b[?1049l");
+            Console.Write("\x1b[0m\x1b[?7h\x1b[?25h\x1b[?1049l");
         }
     }
 
@@ -353,7 +359,7 @@ public sealed class EmcpTui
         return
         [
             new("update", updLabel, Highlight: upd is not null),
-            new("register_gw", T("⚡ Register Hot-Reload Gateways", "⚡ 为已安装 AI 工具注册热加载")),
+            new("register_gw", T("+ Register Hot-Reload Gateways", "+ 为已安装 AI 工具注册热加载")),
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"CLI Display Mode: {_engine.CliDisplayMode}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
@@ -383,7 +389,7 @@ public sealed class EmcpTui
         foreach (var a in apps)
         {
             bool on = mounted.Contains(a.Id);
-            var tag = a.HasHotReloadGateway ? T("⚡hot-reload", "⚡热加载") : T("config", "配置文件");
+            var tag = a.HasHotReloadGateway ? T("[hot-reload]", "[热加载]") : T("[config]", "[配置文件]");
             var inst = a.Installed ? T("installed", "已安装") : T("not found", "未安装");
             rows.Add(("app", a.Id, $"{a.Name,-18} ({inst})  {tag}", on, on));
         }
@@ -940,7 +946,7 @@ public sealed class EmcpTui
             if (!a.Installed && !mounted.Contains(a.Id)) continue;
             bool on = mounted.Contains(a.Id);
             var chk = on ? "[x]" : "[ ]";
-            var hot = a.HasHotReloadGateway ? " ⚡" : "";
+            var hot = a.HasHotReloadGateway ? T(" [hot]", " [热加载]") : "";
             buf.WriteText(ix, row++, $" {chk} {a.Name}{hot}", on ? CellStyle.Green : CellStyle.Dim, iw);
         }
     }

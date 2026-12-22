@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -159,14 +160,27 @@ public sealed class ScreenBuffer
         _cells[y, x] = new Cell { Glyph = glyph, Style = style.AnsiPrefix, Continuation = false };
     }
 
-    public string BuildAnsiFrame()
+    public string BuildAnsiFrame(ScreenBuffer? previous = null)
     {
-        var sb = new StringBuilder(Width * Height * 2);
-        sb.Append("\x1b[H");
-        string? lastStyle = null;
+        bool fullRedraw = previous is null || previous.Width != Width || previous.Height != Height;
+        var sb = new StringBuilder(fullRedraw ? Width * Height * 2 : Width * 8);
+        bool anyChange = false;
+
         for (int y = 0; y < Height; y++)
         {
-            if (y > 0) sb.Append("\r\n");
+            if (!fullRedraw && RowEquals(previous!, y)) continue;
+
+            if (!anyChange)
+            {
+                anyChange = true;
+                // DEC Synchronized Output (prevents tearing/flicker on modern terminals)
+                sb.Append("\x1b[?2026h");
+                if (fullRedraw) sb.Append("\x1b[0m\x1b[2J");
+            }
+
+            // Explicit 1-based cursor positioning per row — never emit \r\n so a row can never scroll/shift rows below it
+            sb.Append("\x1b[").Append(y + 1).Append(";1H");
+            string? lastStyle = null;
             for (int x = 0; x < Width; x++)
             {
                 ref readonly var cell = ref _cells[y, x];
@@ -179,8 +193,26 @@ public sealed class ScreenBuffer
                 sb.Append(cell.Glyph);
             }
         }
-        sb.Append("\x1b[0m");
+
+        if (!anyChange) return string.Empty;
+        sb.Append("\x1b[0m\x1b[?2026l");
         return sb.ToString();
+    }
+
+    private bool RowEquals(ScreenBuffer other, int y)
+    {
+        for (int x = 0; x < Width; x++)
+        {
+            ref readonly var a = ref _cells[y, x];
+            ref readonly var b = ref other._cells[y, x];
+            if (a.Continuation != b.Continuation
+                || !string.Equals(a.Glyph, b.Glyph, StringComparison.Ordinal)
+                || !string.Equals(a.Style, b.Style, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// <summary>返回不含 ANSI 转义符的纯文本行（供单元测试断言渲染结果）。</summary>
@@ -231,8 +263,21 @@ public sealed class ScreenBuffer
     {
         int v = rune.Value;
         if (v < 0x20 || (v >= 0x7F && v < 0xA0)) return 0;
-        // East Asian Wide / Fullwidth + common CJK + Emoji blocks
+        if (v is (>= 0xFE00 and <= 0xFE0F) or 0x200D) return 0;
+        var cat = Rune.GetUnicodeCategory(rune);
+        if (cat is UnicodeCategory.NonSpacingMark or UnicodeCategory.EnclosingMark or UnicodeCategory.Format)
+            return 0;
+
+        // East Asian Wide / Fullwidth + common CJK + Emoji_Presentation=Yes blocks
         if (v is (>= 0x1100 and <= 0x115F)
+            or 0x231A or 0x231B or (>= 0x23E9 and <= 0x23EC) or 0x23F0 or 0x23F3
+            or 0x25FD or 0x25FE
+            or 0x2614 or 0x2615 or (>= 0x2648 and <= 0x2653) or 0x267F or 0x2693
+            or 0x26A1 or 0x26AA or 0x26AB or 0x26BD or 0x26BE or 0x26C4 or 0x26C5
+            or 0x26CE or 0x26D4 or 0x26EA or 0x26F2 or 0x26F3 or 0x26F5 or 0x26FA or 0x26FD
+            or 0x2705 or 0x270A or 0x270B or 0x2728 or 0x274C or 0x274E
+            or (>= 0x2753 and <= 0x2755) or 0x2757 or (>= 0x2795 and <= 0x2797) or 0x27B0 or 0x27BF
+            or 0x2B1B or 0x2B1C or 0x2B50 or 0x2B55
             or (>= 0x2E80 and <= 0x303E)
             or (>= 0x3041 and <= 0x33FF)
             or (>= 0x3400 and <= 0x4DBF)
