@@ -2,6 +2,8 @@
 
 > **A TUI for MCP sharing** — 在终端里统一管理、热加载并跨设备共享你的 MCP 工具。
 
+![emcp demo](assets/demo.gif)
+
 **emcp** 是一款独立的跨平台命令行（TUI）软件，让你在一个终端界面里集中管理本机所有 AI 工具的 MCP 配置，并通过组网在多台电脑与服务器之间一键共享 MCP、命令行工具和终端。
 
 同时，emcp **支持与 EasyTier-With-Extension 的 MCP 共享插件互通**——无论是终端对终端，还是无桌面 Linux 服务器与 Windows / macOS 桌面客户端之间，都可以直接发现并互相挂载工具。
