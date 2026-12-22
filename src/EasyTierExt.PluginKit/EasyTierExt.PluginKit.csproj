@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    官方插件共用的运行时与平台互操作代码：连接宿主、事件分发、数据文件、对端确认、发现元数据，
+    以及 macOS Objective-C 运行时等底层封装。只依赖 Contracts 与 .NET 自带库。
+    平台代码按 OperatingSystem.Is*() 在运行时选择，各平台目标都能编译。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EasyTierExt.PluginKit</AssemblyName>
+    <RootNamespace>EasyTierExt.PluginKit</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+  </ItemGroup>
+</Project>

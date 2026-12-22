@@ -1,0 +1,220 @@
+using System.Text;
+using System.Text.Json;
+using Emcp.Core;
+using Emcp.Tui;
+using McpShare.Mcp;
+
+namespace Emcp;
+
+internal static class Program
+{
+    public const string AppTitle = "emcp - A TUI for MCP sharing";
+    public const string AppVersion = "1.0.0";
+
+    public static async Task<int> Main(string[] args)
+    {
+        Console.OutputEncoding = Encoding.UTF8;
+
+        // Stdio-to-HTTP MCP 客户端桥（供只支持 stdio 的 AI 应用连接 HTTP MCP）
+        if (args.Length >= 2 && args[0] == "--stdio-bridge")
+        {
+            using var stdin = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+            using var stdout = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = false };
+            using var stderr = new StreamWriter(Console.OpenStandardError(), new UTF8Encoding(false)) { AutoFlush = true };
+            var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 2; i + 1 < args.Length; i += 2)
+            {
+                if (args[i] != "--header") continue;
+                int colon = args[i + 1].IndexOf(':');
+                if (colon > 0) headers[args[i + 1][..colon].Trim()] = args[i + 1][(colon + 1)..].Trim();
+            }
+            return await StdioBridge.RunAsync(args[1], stdin, stdout, stderr, CancellationToken.None, headers);
+        }
+
+        if (args.Length > 0)
+        {
+            var cmd = args[0].ToLowerInvariant();
+            if (cmd is "-h" or "--help" or "help")
+            {
+                PrintHelp();
+                return 0;
+            }
+            if (cmd is "-v" or "--version" or "version")
+            {
+                Console.WriteLine($"{AppTitle} (v{AppVersion})");
+                return 0;
+            }
+            if (cmd == "daemon")
+            {
+                return await RunDaemonAsync().ConfigureAwait(false);
+            }
+            if (cmd == "status")
+            {
+                return await RunStatusAsync(args.Contains("--json", StringComparer.OrdinalIgnoreCase)).ConfigureAwait(false);
+            }
+            if (cmd == "list")
+            {
+                return await RunListAsync(args.Contains("--json", StringComparer.OrdinalIgnoreCase)).ConfigureAwait(false);
+            }
+            if (cmd == "test-gateways")
+            {
+                return await RunTestGatewaysAsync().ConfigureAwait(false);
+            }
+
+            Console.Error.WriteLine($"Unknown command: {args[0]}");
+            PrintHelp();
+            return 2;
+        }
+
+        // 默认：启动交互式 TUI
+        if (Console.IsInputRedirected || Console.IsOutputRedirected)
+        {
+            Console.Error.WriteLine("emcp TUI requires an interactive terminal. Use 'emcp status', 'emcp list', or 'emcp daemon' in non-interactive shells.");
+            return 1;
+        }
+
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+
+        await using var engine = new EmcpEngine();
+        await engine.StartAsync(cts.Token).ConfigureAwait(false);
+        var tui = new EmcpTui(engine);
+        await tui.RunAsync(cts.Token).ConfigureAwait(false);
+        return 0;
+    }
+
+    private static async Task<int> RunDaemonAsync()
+    {
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+
+        await using var engine = new EmcpEngine();
+        await engine.StartAsync(cts.Token).ConfigureAwait(false);
+        Console.WriteLine($"{AppTitle} — daemon mode");
+        Console.WriteLine($"Device : {engine.DeviceName} ({engine.DeviceId})");
+        Console.WriteLine($"Data   : {engine.DataDirectory}");
+        Console.WriteLine($"PortGW : {(engine.Network.GatewayListening ? $"listening 65000 on {string.Join(", ", engine.Network.ListeningAddresses)}" : "idle")}");
+        Console.WriteLine("Press Ctrl+C to stop.");
+
+        try
+        {
+            await Task.Delay(Timeout.Infinite, cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        return 0;
+    }
+
+    private static async Task<int> RunStatusAsync(bool json)
+    {
+        await using var engine = new EmcpEngine(enableNetworkServices: false);
+        engine.ReloadAllApps();
+        var apps = engine.GetAppSummaries();
+        var local = engine.GetLocalRows();
+        var gws = engine.GetGatewayInfos();
+
+        if (json)
+        {
+            var payload = new
+            {
+                app = AppTitle,
+                version = AppVersion,
+                device_id = engine.DeviceId,
+                device_name = engine.DeviceName,
+                data_dir = engine.DataDirectory,
+                easytier_core = engine.Network.EasyTierCorePath,
+                easytier_cli = engine.Network.EasyTierCliPath,
+                apps = apps.Select(a => new { a.Id, a.Name, a.Installed, a.EntryCount, a.ConfigPath, a.HasHotReloadGateway }),
+                local_mcps = local.Select(r => new { r.Name, kind = r.Kind.ToString().ToLowerInvariant(), r.Port, apps = r.MountedApps }),
+                gateways = gws.Select(g => new { g.AppId, g.Listening, g.Url, g.RegisteredInConfig, g.SupportsCompatTools, g.ControlSocketPresent })
+            };
+            Console.WriteLine(JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+
+        Console.WriteLine($"{AppTitle} (v{AppVersion})");
+        Console.WriteLine($"  Interop : Compatible with EasyTier-With-Extension (mcp-share, unified port 65000)");
+        Console.WriteLine($"  Device  : {engine.DeviceName} ({engine.DeviceId[..12]}…)");
+        Console.WriteLine($"  DataDir : {engine.DataDirectory}");
+        Console.WriteLine($"  EasyTier: core={(engine.Network.EasyTierCorePath is not null ? "found" : "missing")}, cli={(engine.Network.EasyTierCliPath is not null ? "found" : "missing")}");
+        Console.WriteLine();
+        Console.WriteLine("Installed AI CLIs:");
+        foreach (var a in apps.Where(x => x.Installed))
+        {
+            var gwTag = a.HasHotReloadGateway ? " [hot-reload gateway]" : "";
+            Console.WriteLine($"  • {a.Name,-18} ({a.EntryCount} MCPs){gwTag}  {a.ConfigPath}");
+        }
+        Console.WriteLine();
+        Console.WriteLine($"Local MCPs ({local.Count}):");
+        foreach (var r in local)
+        {
+            Console.WriteLine($"  • {r.Name,-26} {r.Kind,-6} port={(r.Port > 0 ? r.Port.ToString() : "-"),-6} apps=[{string.Join(",", r.MountedApps)}]");
+        }
+        return 0;
+    }
+
+    private static async Task<int> RunListAsync(bool json)
+    {
+        await using var engine = new EmcpEngine(enableNetworkServices: false);
+        engine.ReloadAllApps();
+        var local = engine.GetLocalRows();
+        if (json)
+        {
+            Console.WriteLine(JsonSerializer.Serialize(local.Select(r => new
+            {
+                r.Name,
+                kind = r.Kind.ToString().ToLowerInvariant(),
+                r.Port,
+                summary = r.Definition.Summary(),
+                apps = r.MountedApps
+            }), new JsonSerializerOptions { WriteIndented = true }));
+            return 0;
+        }
+        foreach (var r in local)
+        {
+            Console.WriteLine($"{r.Name,-26} {r.Kind,-6} {(r.Port > 0 ? ":" + r.Port : "-"),-7} {r.Definition.Summary()}");
+        }
+        return 0;
+    }
+
+    private static async Task<int> RunTestGatewaysAsync()
+    {
+        await using var engine = new EmcpEngine(enableNetworkServices: false);
+        engine.EnsureGatewayStarted("claude");
+        engine.EnsureGatewayStarted("codex");
+        engine.EnsureGatewayStarted("antigravity");
+        var results = await engine.TestHotReloadGatewaysAsync().ConfigureAwait(false);
+        bool allOk = true;
+        foreach (var r in results)
+        {
+            Console.WriteLine($"{(r.Ok ? "[PASS]" : "[FAIL]")} {r.AppName,-18} {r.Detail}");
+            if (!r.Ok) allOk = false;
+        }
+        return allOk ? 0 : 1;
+    }
+
+    private static void PrintHelp()
+    {
+        Console.WriteLine($"{AppTitle} (v{AppVersion})");
+        Console.WriteLine("Standalone cross-platform TUI for MCP sharing, interoperable with EasyTier-With-Extension (mcp-share).");
+        Console.WriteLine();
+        Console.WriteLine("Usage:");
+        Console.WriteLine("  emcp                     Launch interactive TUI");
+        Console.WriteLine("  emcp daemon              Run headless sharing daemon (port 65000 + 65001-65535 + hot-reload gateways)");
+        Console.WriteLine("  emcp status [--json]     Show detected AI CLIs, local MCPs, and EasyTier status");
+        Console.WriteLine("  emcp list [--json]       List local MCP servers");
+        Console.WriteLine("  emcp test-gateways       Run live MCP JSON-RPC self-test against local hot-reload gateways");
+        Console.WriteLine("  emcp --stdio-bridge URL  Run stdio-to-HTTP MCP client bridge");
+        Console.WriteLine("  emcp --version           Show version");
+        Console.WriteLine("  emcp --help              Show this help");
+    }
+}

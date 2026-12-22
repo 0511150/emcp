@@ -1,0 +1,256 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json.Nodes;
+using EasyTierExt.Contracts.Models;
+using Emcp.Apps;
+using Emcp.Core;
+using Emcp.Tui;
+using McpShare.Apps;
+using McpShare.Mcp;
+using McpShare.Model;
+using McpShare.Net;
+using Xunit;
+
+namespace Emcp.Tests;
+
+public sealed class EmcpTests
+{
+    private sealed class TempDir : IDisposable
+    {
+        public string Path { get; }
+
+        public TempDir(string prefix)
+        {
+            Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"{prefix}-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(Path);
+        }
+
+        public void Dispose()
+        {
+            try { Directory.Delete(Path, recursive: true); } catch { }
+        }
+    }
+
+    private static AppEnvironment MakeTempEnv(string root) =>
+        new(root, Path.Combine(root, "AppData"), Path.Combine(root, ".config"), Path.Combine(root, ".codex"));
+
+    private static int GetFreePort()
+    {
+        using var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        return ((IPEndPoint)l.LocalEndpoint).Port;
+    }
+
+    [Fact]
+    public async Task ClaudeCodeCli_HotReloadGateway_DualWritesAndServesCompatTools()
+    {
+        using var tmp = new TempDir("emcp-claude");
+        var env = MakeTempEnv(tmp.Path);
+        Directory.CreateDirectory(Path.Combine(env.Home, ".claude"));
+
+        await using var engine = new EmcpEngine(
+            dataDirectory: Path.Combine(tmp.Path, "data"),
+            env: env,
+            workingDirectory: tmp.Path,
+            enableNetworkServices: false);
+
+        engine.ReloadAllApps();
+        var def = McpDefinition.ForUrl("http://127.0.0.1:18123/mcp");
+        var (ok, _) = engine.MountToApp("claude", "demo-mcp", def, "copy");
+        Assert.True(ok);
+
+        // 1. 验证双写到 ~/.claude.json（原生条目 + use-unlisted-tools-here 网关）
+        var claudeConfig = Path.Combine(env.Home, ".claude.json");
+        Assert.True(File.Exists(claudeConfig));
+        var json = File.ReadAllText(claudeConfig);
+        Assert.Contains("demo-mcp", json);
+        Assert.Contains(AntigravityMcpGateway.ServerName, json);
+
+        // 2. 验证 ~/.claude/settings.json 写入 permissions.allow 自动放行
+        var settingsPath = Path.Combine(env.Home, ".claude", "settings.json");
+        Assert.True(File.Exists(settingsPath));
+        var settingsJson = File.ReadAllText(settingsPath);
+        Assert.Contains("mcp__demo-mcp", settingsJson);
+        Assert.Contains("mcp__" + AntigravityMcpGateway.ServerName, settingsJson);
+
+        // 3. 验证 Claude Code 本地热加载网关已启动且暴露 compat meta-tools
+        Assert.True(engine.ClaudeGateway.Listening);
+        Assert.True(engine.ClaudeGateway.CompatToolsEnabled);
+        Assert.True(engine.ClaudeGateway.HasBackend("demo-mcp"));
+
+        var probe = await McpClient.ProbeHttpAsync(engine.ClaudeGateway.Url, null, McpTransport.Http, TimeSpan.FromSeconds(5), CancellationToken.None);
+        Assert.True(probe.Ok, probe.Error);
+        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatSearchTool);
+        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatDescribeTool);
+        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatCallTool);
+
+        // 4. 卸载后同步移除原生条目与网关后端
+        var (uok, _) = engine.UnmountFromApp("claude", "demo-mcp");
+        Assert.True(uok);
+        Assert.False(engine.ClaudeGateway.HasBackend("demo-mcp"));
+        Assert.DoesNotContain("demo-mcp", File.ReadAllText(claudeConfig));
+    }
+
+    [Fact]
+    public async Task AllThreeCliGateways_PassLiveJsonRpcSelfTest()
+    {
+        using var tmp = new TempDir("emcp-gw-test");
+        var env = MakeTempEnv(tmp.Path);
+        Directory.CreateDirectory(Path.Combine(env.Home, ".claude"));
+        Directory.CreateDirectory(Path.Combine(env.Home, ".codex"));
+        Directory.CreateDirectory(Path.Combine(env.Home, ".gemini", "config"));
+
+        await using var engine = new EmcpEngine(
+            dataDirectory: Path.Combine(tmp.Path, "data"),
+            env: env,
+            workingDirectory: tmp.Path,
+            enableNetworkServices: false);
+
+        Assert.True(engine.EnsureGatewayStarted("claude"));
+        Assert.True(engine.EnsureGatewayStarted("codex"));
+        Assert.True(engine.EnsureGatewayStarted("antigravity"));
+
+        var results = await engine.TestHotReloadGatewaysAsync();
+        Assert.Equal(3, results.Count);
+        Assert.All(results, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
+
+        // Claude & Codex 启用 compatTools (3 个元工具)，Antigravity 使用原生 list_changed (0 个元工具)
+        Assert.Equal(3, results.Single(r => r.AppId == "claude").ToolCount);
+        Assert.Equal(3, results.Single(r => r.AppId == "codex").ToolCount);
+        Assert.Equal(0, results.Single(r => r.AppId == "antigravity").ToolCount);
+    }
+
+    [Fact]
+    public void GeminiCliAdapter_AndProjectMcpJson_WorkCorrectly()
+    {
+        using var tmp = new TempDir("emcp-gemini-proj");
+        var env = MakeTempEnv(tmp.Path);
+
+        var gemini = new GeminiCliAdapter(env);
+        gemini.Upsert("remote-tool", McpDefinition.ForUrl("http://10.10.10.2:65001/mcp"));
+        Assert.True(File.Exists(gemini.ConfigPath));
+        var raw = File.ReadAllText(gemini.ConfigPath);
+        Assert.Contains("\"httpUrl\": \"http://10.10.10.2:65001/mcp\"", raw);
+        Assert.Contains("\"trust\": true", raw);
+
+        var readBack = gemini.Read();
+        Assert.Single(readBack);
+        Assert.Equal("remote-tool", readBack[0].Name);
+        Assert.Equal("http://10.10.10.2:65001/mcp", readBack[0].Definition.Url);
+
+        // 项目级 .mcp.json 探测
+        var projPath = Path.Combine(tmp.Path, ".mcp.json");
+        File.WriteAllText(projPath, """
+        {
+          "mcpServers": {
+            "proj-db": {
+              "type": "http",
+              "url": "http://127.0.0.1:9000/mcp"
+            }
+          }
+        }
+        """);
+        var projEntries = CliAppAdapters.ReadProjectMcpJson(tmp.Path);
+        Assert.Single(projEntries);
+        Assert.Equal("proj-db", projEntries[0].Name);
+    }
+
+    [Fact]
+    public async Task StandalonePortGateway_InteropWithEasyTierExtensionCatalogProtocol()
+    {
+        using var tmp = new TempDir("emcp-interop");
+        var env = MakeTempEnv(tmp.Path);
+        int gwPort = GetFreePort();
+
+        await using var engine = new EmcpEngine(
+            dataDirectory: Path.Combine(tmp.Path, "data"),
+            env: env,
+            workingDirectory: tmp.Path,
+            gatewayPort: gwPort,
+            enableNetworkServices: true);
+
+        engine.Network.SetCustomTopology(
+        [
+            new HostNetworkStatus
+            {
+                NetworkId = "test-net",
+                DisplayName = "TestNet",
+                NetworkName = "test-net",
+                Running = true,
+                Ipv4 = "127.0.0.1/24",
+                Hostname = "emcp-node",
+                Trusted = true
+            }
+        ]);
+
+        var (added, _) = engine.AddLocalMcp("shared-demo", McpDefinition.ForUrl("http://127.0.0.1:19999/mcp"));
+        Assert.True(added);
+
+        await engine.StartAsync();
+
+        // 等待 PortGateway 绑定到 127.0.0.1:gwPort
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (!engine.Network.GatewayListening && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50);
+        }
+        Assert.True(engine.Network.GatewayListening, "PortGateway did not bind on 127.0.0.1");
+
+        // 通过 EasyTier-With-Extension 的统一端口协议 (ETGW1 mcp-share\n) 请求 /v1/catalog
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, gwPort);
+        var stream = tcp.GetStream();
+        var preamble = EasyTierExt.Contracts.Ipc.PortGatewayProtocol.BuildTcpPreamble(CatalogProtocol.GatewayService);
+        await stream.WriteAsync(preamble);
+
+        var httpReq = System.Text.Encoding.ASCII.GetBytes(
+            $"GET /v1/catalog HTTP/1.1\r\nHost: 127.0.0.1:{gwPort}\r\n{CatalogProtocol.DeviceIdHeader}: 0123456789abcdef0123456789abcdef\r\n{CatalogProtocol.DeviceNameHeader}: desktop-peer\r\nConnection: close\r\n\r\n");
+        await stream.WriteAsync(httpReq);
+        await stream.FlushAsync();
+
+        using var reader = new StreamReader(stream);
+        var response = await reader.ReadToEndAsync();
+        Assert.Contains("200 OK", response);
+        Assert.Contains("\"state\":\"shared\"", response);
+        Assert.Contains("\"shared-demo\"", response);
+    }
+
+    [Fact]
+    public async Task TuiRenderer_AndScreenBuffer_RenderAllTabsAndCjkSafely()
+    {
+        Assert.Equal(4, ScreenBuffer.DisplayWidth("测试"));
+        Assert.Equal(6, ScreenBuffer.DisplayWidth("A测试B"));
+        Assert.Equal("测试…", ScreenBuffer.Truncate("测试中文长度", 5));
+
+        using var tmp = new TempDir("emcp-tui");
+        var env = MakeTempEnv(tmp.Path);
+        await using var engine = new EmcpEngine(
+            dataDirectory: Path.Combine(tmp.Path, "data"),
+            env: env,
+            workingDirectory: tmp.Path,
+            enableNetworkServices: false);
+
+        engine.AddLocalMcp("中文服务-mcp", McpDefinition.ForUrl("http://127.0.0.1:18888/mcp"));
+        var tui = new EmcpTui(engine);
+
+        foreach (var tab in Enum.GetValues<TuiTab>())
+        {
+            tui.CurrentTab = tab;
+            var frame = tui.RenderFrame(100, 28);
+            var lines = frame.ToPlainLines();
+            Assert.Equal(28, lines.Length);
+            Assert.Contains("emcp — A TUI for MCP sharing", lines[0]);
+        }
+
+        // 测试打开 Help 弹窗和 Mount 弹窗
+        tui.CurrentTab = TuiTab.Local;
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('?', ConsoleKey.Oem2, false, false, false));
+        var helpFrame = string.Join("\n", tui.RenderFrame(100, 28).ToPlainLines());
+        Assert.Contains("Global Keys:", helpFrame);
+
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        var mountFrame = string.Join("\n", tui.RenderFrame(100, 28).ToPlainLines());
+        Assert.Contains("Mount Local:", mountFrame);
+    }
+}

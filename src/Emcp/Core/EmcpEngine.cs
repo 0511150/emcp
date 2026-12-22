@@ -1,0 +1,1651 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using EasyTierExt.Contracts.Models;
+using EasyTierExt.PluginKit;
+using Emcp.Apps;
+using Emcp.Net;
+using McpShare.Apps;
+using McpShare.Cli;
+using McpShare.Http;
+using McpShare.Mcp;
+using McpShare.Model;
+using McpShare.Net;
+
+namespace Emcp.Core;
+
+public sealed class EmcpSettings
+{
+    public Settings Core { get; set; } = new();
+    public int ClaudeGatewayPort { get; set; }
+    public Dictionary<string, McpDefinition> ClaudeBackends { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, DateTimeOffset> ClaudeBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
+    public List<string> ManualPeers { get; set; } = [];
+    public List<string> UntrustedNetworks { get; set; } = [];
+    public List<EmcpNetworkConfig> SavedNetworks { get; set; } = [];
+    public bool AutoRegisterGateways { get; set; } = true;
+
+    public void Normalize()
+    {
+        Core ??= new Settings();
+        Core.Normalize();
+        ClaudeBackends = ClaudeBackends is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, McpDefinition>(ClaudeBackends, StringComparer.Ordinal);
+        ClaudeBackendTimestamps = ClaudeBackendTimestamps is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, DateTimeOffset>(ClaudeBackendTimestamps, StringComparer.Ordinal);
+        if (ClaudeGatewayPort is < 1024 or > 65535) ClaudeGatewayPort = 0;
+        ManualPeers ??= [];
+        UntrustedNetworks ??= [];
+        SavedNetworks ??= [];
+    }
+}
+
+public sealed record LogEntry(DateTimeOffset Timestamp, string Level, string Message);
+
+public sealed record AppSummary(string Id, string Name, string ConfigPath, bool Installed, int EntryCount, string? Error, bool HasHotReloadGateway);
+
+public sealed record LocalMcpRow(
+    string Name,
+    string ServiceId,
+    ServiceKind Kind,
+    McpDefinition Definition,
+    IReadOnlySet<string> MountedApps,
+    int Port,
+    bool Running,
+    int Sessions,
+    bool Auto,
+    bool IsProjectLocal,
+    McpProbeResult? Probe,
+    bool Probing);
+
+public sealed record RemoteServiceView(
+    string DeviceId,
+    string DeviceName,
+    string DeviceIp,
+    CatalogService Service,
+    string EntryName,
+    IReadOnlySet<string> MountedApps);
+
+public sealed record RemoteDeviceView(
+    string Id,
+    string Name,
+    string Ip,
+    string Os,
+    string NetworkId,
+    string NetworkName,
+    bool Online,
+    string State,
+    string? Error,
+    IReadOnlyList<RemoteServiceView> Services);
+
+public sealed record GatewayInfo(
+    string AppId,
+    string AppName,
+    string ModeDescription,
+    bool Listening,
+    string Url,
+    int Port,
+    int ActiveSessions,
+    int HostedBackends,
+    IReadOnlyList<string> BackendNames,
+    bool RegisteredInConfig,
+    bool SupportsCompatTools,
+    bool ControlSocketPresent);
+
+public sealed record GatewayTestResult(string AppId, string AppName, bool Ok, int ToolCount, long LatencyMs, string Detail);
+
+/// <summary>
+/// emcp 核心引擎：独立运行，负责本机 AI CLI 配置读写、三端本地热加载 MCP 网关（Claude Code / Codex / Antigravity）、
+/// 本机 MCP/CLI/Shell 对外发布（65001-65535）、以及与 EasyTier-With-Extension 互通的 65000 统一网关与目录发现。
+/// </summary>
+public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
+{
+    public const string LocalShellSource = "local-shell";
+
+    private readonly object _lock = new();
+    private readonly SemaphoreSlim _syncGate = new(1, 1);
+    private readonly SemaphoreSlim _probeGate = new(3, 3);
+    private readonly object _claudeConfigLock = new();
+    private readonly object _codexConfigLock = new();
+    private readonly object _agyConfigLock = new();
+
+    private readonly string _dataDir;
+    private readonly AppEnvironment _env;
+    private readonly string _workingDir;
+    private readonly JsonFileStore _files;
+    private readonly EmcpSettings _settings;
+    private readonly string _deviceId;
+    private readonly IReadOnlyList<IAppAdapter> _adapters;
+    private readonly StandaloneNetworkHost _network;
+    private readonly Gateway _gateway;
+
+    private readonly AntigravityMcpGateway _claudeGateway = new("claude", compatTools: true);
+    private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
+    private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
+
+    private readonly Dictionary<string, (IReadOnlyList<AppMcpEntry> Entries, string? Error, bool Installed)> _apps = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RemotePeerState> _remotes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, McpProbeResult> _probes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Task> _probing = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, string> _probeFp = new(StringComparer.Ordinal);
+    private readonly ConcurrentQueue<LogEntry> _logs = new();
+    private readonly CancellationTokenSource _cts = new();
+
+    private AppConfigWatcher? _watcher;
+    private List<AppMcpEntry> _projectEntries = [];
+    private List<CliInfo> _clis = [];
+    private bool _clisScanned;
+    private List<ServicePeerInfo> _servicePeers = [];
+    private Task? _tickTask;
+    private int _rev;
+    private int _disposed;
+
+    public event Action? StateChanged;
+
+    public EmcpEngine(
+        string? dataDirectory = null,
+        AppEnvironment? env = null,
+        string? workingDirectory = null,
+        int gatewayPort = EasyTierExt.Contracts.Ipc.PortGatewayProtocol.Port,
+        bool enableNetworkServices = true)
+    {
+        _dataDir = ResolveDataDir(dataDirectory);
+        Directory.CreateDirectory(_dataDir);
+        _env = env ?? AppEnvironment.Current();
+        _workingDir = string.IsNullOrWhiteSpace(workingDirectory) ? Environment.CurrentDirectory : workingDirectory;
+        _files = new JsonFileStore(_dataDir, _lock, McpJson.Indented);
+        _settings = _files.Load<EmcpSettings>("settings.json") ?? new EmcpSettings();
+        _settings.Normalize();
+        _deviceId = LoadOrCreateDeviceId();
+        _adapters = CliAppAdapters.CreateAll(_env);
+        _network = new StandaloneNetworkHost(msg => Log("NET", msg), gatewayPort, enableNetworkServices);
+        _gateway = new Gateway(this, catalogPort: gatewayPort, deferCatalog: true);
+
+        _network.SetManualPeers(_settings.ManualPeers);
+        _network.SetUntrustedNetworks(_settings.UntrustedNetworks);
+        _network.NetworksChanged += () =>
+        {
+            _ = SyncGatewayAsync();
+            _ = RefreshRemotesAsync();
+            NotifyChanged();
+        };
+        _network.DiscoveryUpdated += peers =>
+        {
+            lock (_lock) _servicePeers = peers;
+            _ = RefreshRemotesAsync();
+            NotifyChanged();
+        };
+    }
+
+    public string DataDirectory => _dataDir;
+    public string DeviceId => _deviceId;
+    public string DeviceName => Environment.MachineName;
+    public StandaloneNetworkHost Network => _network;
+    public AntigravityMcpGateway ClaudeGateway => _claudeGateway;
+    public AntigravityMcpGateway CodexGateway => _codexGateway;
+    public AntigravityMcpGateway AntigravityGateway => _antigravityGateway;
+    public IReadOnlyList<IAppAdapter> Adapters => _adapters;
+
+    private static string ResolveDataDir(string? explicitDir)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitDir)) return explicitDir;
+        if (Environment.GetEnvironmentVariable("EMCP_DATA_DIR") is { Length: > 0 } envDir) return envDir;
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".emcp");
+    }
+
+    public async Task StartAsync(CancellationToken ct = default)
+    {
+        Log("INFO", $"emcp starting (device={DeviceName}, id={_deviceId[..8]}…, data={_dataDir})");
+
+        InitializeLocalMcpGateways();
+        ReloadAllApps();
+        _watcher = new AppConfigWatcher(_adapters, id =>
+        {
+            ReloadApp(id);
+            Log("CFG", $"Detected config change in {id}");
+            NotifyChanged();
+        });
+
+        ReconcileServices();
+        _network.Start();
+
+        // 启动目录（经 PortGateway 65000 注册 mcp-share，与 EasyTier-With-Extension 100% 互通）
+        await _gateway.StartCatalogAsync(_network).ConfigureAwait(false);
+        await SyncGatewayAsync().ConfigureAwait(false);
+        _network.RegisterDiscovery(_network.GatewayPort, DiscoveryMeta());
+
+        if (_settings.AutoRegisterGateways)
+        {
+            _ = Task.Run(EnsureInstalledGatewaysRegisteredAsync, _cts.Token);
+        }
+
+        // 自动启动配置了 AutoStart 的 EasyTier 网络
+        foreach (var net in _settings.SavedNetworks.Where(n => n.AutoStart).ToList())
+        {
+            var (ok, msg) = await _network.StartManagedNetworkAsync(net, ct).ConfigureAwait(false);
+            Log(ok ? "NET" : "WARN", msg);
+        }
+
+        _ = Task.Run(ScanClisAsync, _cts.Token);
+        _ = Task.Run(RefreshRemotesAsync, _cts.Token);
+        ProbeMissing();
+
+        _tickTask = Task.Run(BackgroundTickLoopAsync);
+        NotifyChanged();
+    }
+
+    private async Task BackgroundTickLoopAsync()
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
+        int tick = 0;
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
+            {
+                tick++;
+                if (tick % 3 == 0)
+                {
+                    await RefreshRemotesAsync().ConfigureAwait(false);
+                }
+                if (tick % 12 == 0)
+                {
+                    _gateway.RecheckDirect();
+                }
+                NotifyChanged();
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    // ---------------- 日志与配置 ----------------
+
+    public void Log(string level, string message)
+    {
+        _logs.Enqueue(new LogEntry(DateTimeOffset.Now, level, message));
+        while (_logs.Count > 250) _logs.TryDequeue(out _);
+    }
+
+    public IReadOnlyList<LogEntry> GetLogs() => _logs.ToArray();
+
+    private void NotifyChanged() => StateChanged?.Invoke();
+
+    private void SaveSettings()
+    {
+        _files.Save("settings.json", _settings);
+        Interlocked.Increment(ref _rev);
+        _network.UpdateDiscoveryMeta(DiscoveryMeta());
+        NotifyChanged();
+    }
+
+    private object DiscoveryMeta() => new { v = CatalogProtocol.Version, id = _deviceId, rev = Volatile.Read(ref _rev) };
+
+    private string LoadOrCreateDeviceId()
+    {
+        var idObj = _files.Load<DeviceIdentity>("identity.json");
+        if (idObj is not null && CatalogProtocol.IsValidDeviceId(idObj.DeviceId)) return idObj.DeviceId;
+        idObj = new DeviceIdentity { DeviceId = Guid.NewGuid().ToString("N") };
+        _files.Save("identity.json", idObj);
+        return idObj.DeviceId;
+    }
+
+    private sealed class DeviceIdentity
+    {
+        public string DeviceId { get; set; } = string.Empty;
+    }
+
+    // ---------------- 三端本地热加载 MCP 网关（Claude Code / Codex / Antigravity） ----------------
+
+    private void InitializeLocalMcpGateways()
+    {
+        _claudeGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("claude", pruned);
+        _codexGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("codex", pruned);
+        _antigravityGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("antigravity", pruned);
+
+        InitSingleGateway("claude", _claudeGateway, _settings.ClaudeBackends, _settings.ClaudeBackendTimestamps, _settings.ClaudeGatewayPort);
+        InitSingleGateway("codex", _codexGateway, _settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps, _settings.Core.CodexGatewayPort);
+        InitSingleGateway("antigravity", _antigravityGateway, _settings.Core.AntigravityBackends, _settings.Core.AntigravityBackendTimestamps, _settings.Core.AntigravityGatewayPort);
+    }
+
+    private void InitSingleGateway(
+        string appId,
+        AntigravityMcpGateway gw,
+        Dictionary<string, McpDefinition> backends,
+        Dictionary<string, DateTimeOffset> timestamps,
+        int preferredPort)
+    {
+        Dictionary<string, McpDefinition> copy;
+        Dictionary<string, DateTimeOffset> tsCopy;
+        lock (_lock)
+        {
+            copy = new Dictionary<string, McpDefinition>(backends, StringComparer.Ordinal);
+            tsCopy = new Dictionary<string, DateTimeOffset>(timestamps, StringComparer.Ordinal);
+        }
+        gw.LoadBackends(copy, tsCopy);
+
+        var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+        if (adapter is null) return;
+        bool installed = adapter.IsInstalled();
+        bool alreadyConfigured = false;
+        try
+        {
+            alreadyConfigured = adapter.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+        }
+        catch
+        {
+        }
+        if (!installed && copy.Count == 0 && !alreadyConfigured) return;
+
+        EnsureGatewayStarted(appId, preferredPort);
+    }
+
+    private void OnGatewayBackendsPruned(string appId, IReadOnlyList<string> pruned)
+    {
+        if (pruned.Count == 0) return;
+        bool changed = false;
+        lock (_lock)
+        {
+            var (backends, timestamps) = GatewayStorageLocked(appId);
+            foreach (var name in pruned)
+            {
+                changed |= backends.Remove(name);
+                changed |= timestamps.Remove(name);
+            }
+        }
+        if (changed)
+        {
+            Log("GW", $"Pruned {pruned.Count} reloaded backend(s) from {appId} gateway: {string.Join(", ", pruned)}");
+            SaveSettings();
+        }
+    }
+
+    private (Dictionary<string, McpDefinition> Backends, Dictionary<string, DateTimeOffset> Timestamps) GatewayStorageLocked(string appId) =>
+        appId switch
+        {
+            "claude" => (_settings.ClaudeBackends, _settings.ClaudeBackendTimestamps),
+            "codex" => (_settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps),
+            _ => (_settings.Core.AntigravityBackends, _settings.Core.AntigravityBackendTimestamps)
+        };
+
+    private AntigravityMcpGateway? GatewayFor(string appId) => appId switch
+    {
+        "claude" => _claudeGateway,
+        "codex" => _codexGateway,
+        "antigravity" => _antigravityGateway,
+        _ => null
+    };
+
+    public bool EnsureGatewayStarted(string appId, int preferredPort = 0)
+    {
+        var gw = GatewayFor(appId);
+        if (gw is null) return false;
+        if (preferredPort <= 0)
+        {
+            lock (_lock)
+            {
+                preferredPort = appId switch
+                {
+                    "claude" => _settings.ClaudeGatewayPort,
+                    "codex" => _settings.Core.CodexGatewayPort,
+                    "antigravity" => _settings.Core.AntigravityGatewayPort,
+                    _ => 0
+                };
+            }
+        }
+
+        bool started = gw.EnsureStarted(preferredPort, p =>
+        {
+            lock (_lock)
+            {
+                if (_settings.Core.InPortRange(p)) return false;
+                if (appId != "claude" && (p == _claudeGateway.Port || p == _settings.ClaudeGatewayPort)) return false;
+                if (appId != "codex" && (p == _codexGateway.Port || p == _settings.Core.CodexGatewayPort)) return false;
+                if (appId != "antigravity" && (p == _antigravityGateway.Port || p == _settings.Core.AntigravityGatewayPort)) return false;
+                return true;
+            }
+        });
+        if (!started) return false;
+
+        bool portChanged = false;
+        lock (_lock)
+        {
+            switch (appId)
+            {
+                case "claude" when _settings.ClaudeGatewayPort != gw.Port:
+                    _settings.ClaudeGatewayPort = gw.Port;
+                    portChanged = true;
+                    break;
+                case "codex" when _settings.Core.CodexGatewayPort != gw.Port:
+                    _settings.Core.CodexGatewayPort = gw.Port;
+                    portChanged = true;
+                    break;
+                case "antigravity" when _settings.Core.AntigravityGatewayPort != gw.Port:
+                    _settings.Core.AntigravityGatewayPort = gw.Port;
+                    portChanged = true;
+                    break;
+            }
+        }
+        if (portChanged) SaveSettings();
+        Log("GW", $"{appId} hot-reload gateway listening on {gw.Url}");
+        return true;
+    }
+
+    public async Task<int> EnsureInstalledGatewaysRegisteredAsync()
+    {
+        int count = 0;
+        await Task.Run(() =>
+        {
+            if (_adapters.FirstOrDefault(a => a.Id == "claude") is { } claude && claude.IsInstalled())
+            {
+                if (EnsureGatewayStarted("claude"))
+                {
+                    lock (_claudeConfigLock)
+                    {
+                        CliAppAdapters.EnsureClaudeGatewayRegistered(claude, _env, AntigravityMcpGateway.ServerName, _claudeGateway.Url);
+                    }
+                    ReloadApp("claude");
+                    count++;
+                }
+            }
+            if (_adapters.OfType<CodexAdapter>().FirstOrDefault() is { } codex && codex.IsInstalled())
+            {
+                if (EnsureGatewayStarted("codex"))
+                {
+                    lock (_codexConfigLock)
+                    {
+                        codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
+                    }
+                    ReloadApp("codex");
+                    count++;
+                }
+            }
+            if (_adapters.OfType<AntigravityAdapter>().FirstOrDefault() is { } agy && agy.IsInstalled())
+            {
+                if (EnsureGatewayStarted("antigravity"))
+                {
+                    lock (_agyConfigLock)
+                    {
+                        agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
+                    }
+                    ReloadApp("antigravity");
+                    count++;
+                }
+            }
+        }, _cts.Token).ConfigureAwait(false);
+
+        if (_adapters.OfType<CodexAdapter>().FirstOrDefault() is { } c && c.IsInstalled())
+        {
+            _ = c.TryReloadControlSocketAsync(_cts.Token);
+        }
+        NotifyChanged();
+        return count;
+    }
+
+    public async Task<IReadOnlyList<GatewayTestResult>> TestHotReloadGatewaysAsync(CancellationToken ct = default)
+    {
+        var results = new List<GatewayTestResult>();
+        var specs = new (string Id, string Name, AntigravityMcpGateway Gw)[]
+        {
+            ("claude", "Claude Code CLI", _claudeGateway),
+            ("codex", "Codex CLI", _codexGateway),
+            ("antigravity", "Antigravity CLI", _antigravityGateway)
+        };
+
+        foreach (var (id, name, gw) in specs)
+        {
+            if (!gw.Listening)
+            {
+                results.Add(new GatewayTestResult(id, name, false, 0, 0, "Gateway not started (app not installed or idle)"));
+                continue;
+            }
+            try
+            {
+                var probe = await McpClient.ProbeHttpAsync(gw.Url, null, McpTransport.Http, TimeSpan.FromSeconds(5), ct).ConfigureAwait(false);
+                if (probe.Ok)
+                {
+                    var detail = $"OK ({probe.Tools.Count} tools, {probe.LatencyMs}ms, compat={gw.CompatToolsEnabled})";
+                    Log("TEST", $"{name} gateway self-test: {detail}");
+                    results.Add(new GatewayTestResult(id, name, true, probe.Tools.Count, probe.LatencyMs, detail));
+                }
+                else
+                {
+                    Log("WARN", $"{name} gateway self-test failed: {probe.Error}");
+                    results.Add(new GatewayTestResult(id, name, false, 0, probe.LatencyMs, probe.Error ?? "Probe failed"));
+                }
+            }
+            catch (Exception ex)
+            {
+                results.Add(new GatewayTestResult(id, name, false, 0, 0, ex.Message));
+            }
+        }
+        NotifyChanged();
+        return results;
+    }
+
+    public async Task<bool> TriggerCodexControlReloadAsync(CancellationToken ct = default)
+    {
+        var codex = _adapters.OfType<CodexAdapter>().FirstOrDefault();
+        if (codex is null) return false;
+        bool ok = await codex.TryReloadControlSocketAsync(ct).ConfigureAwait(false);
+        if (ok)
+        {
+            _codexGateway.MarkNativeReloadVerified(DateTimeOffset.UtcNow, currentSessionsReloaded: true);
+            Log("GW", "Codex control socket reloaded (config/mcpServer/reload)");
+        }
+        else
+        {
+            Log("INFO", "Codex control socket not present (Codex CLI uses use-unlisted-tools-here gateway instead)");
+        }
+        NotifyChanged();
+        return ok;
+    }
+
+    // ---------------- 应用读取与写入 ----------------
+
+    public void ReloadAllApps()
+    {
+        foreach (var a in _adapters) ReloadApp(a.Id);
+        var proj = CliAppAdapters.ReadProjectMcpJson(_workingDir);
+        lock (_lock) _projectEntries = proj.ToList();
+        ReconcileServices();
+    }
+
+    private void ReloadApp(string appId)
+    {
+        var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+        if (adapter is null) return;
+        (IReadOnlyList<AppMcpEntry> Entries, string? Error, bool Installed) state;
+        try
+        {
+            var entries = adapter.Read();
+            var gw = GatewayFor(appId);
+            if (gw is not null)
+            {
+                var merged = new Dictionary<string, AppMcpEntry>(StringComparer.Ordinal);
+                foreach (var e in gw.ReadEntries()) merged[e.Name] = e;
+                foreach (var e in entries)
+                {
+                    if (AntigravityMcpGateway.IsGatewayServerName(e.Name)) continue;
+                    merged[e.Name] = e;
+                }
+                entries = merged.Values.ToList();
+            }
+            state = (entries, null, adapter.IsInstalled());
+        }
+        catch (Exception ex)
+        {
+            state = ([], ex.Message, adapter.IsInstalled());
+        }
+        lock (_lock) _apps[appId] = state;
+    }
+
+    private McpDefinition DefinitionForApp(IAppAdapter adapter, McpDefinition def)
+    {
+        if (!def.IsRemote || adapter.SupportsRemote) return def.Clone();
+        var (exe, args) = ResolveSelfLaunch();
+        args.AddRange(["--stdio-bridge", def.Url ?? string.Empty]);
+        foreach (var (k, v) in def.Headers.OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase))
+            args.AddRange(["--header", $"{k}: {v}"]);
+        return McpDefinition.ForCommand(exe, args);
+    }
+
+    private static (string Exe, List<string> Args) ResolveSelfLaunch()
+    {
+        var procPath = Environment.ProcessPath;
+        if (!string.IsNullOrEmpty(procPath))
+        {
+            var name = Path.GetFileNameWithoutExtension(procPath);
+            if (!string.Equals(name, "dotnet", StringComparison.OrdinalIgnoreCase))
+                return (procPath, []);
+        }
+        var dll = typeof(EmcpEngine).Assembly.Location;
+        return ("dotnet", [dll]);
+    }
+
+    public (bool Ok, string Message) MountToApp(string appId, string entryName, McpDefinition def, string source)
+    {
+        var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+        if (adapter is null) return (false, $"Unknown app: {appId}");
+        try
+        {
+            var written = DefinitionForApp(adapter, def);
+            var gw = GatewayFor(appId);
+            if (gw is not null)
+            {
+                if (!EnsureGatewayStarted(appId))
+                    return (false, $"Failed to start local hot-reload gateway for {adapter.Name}");
+
+                var cfgLock = appId == "claude" ? _claudeConfigLock : appId == "codex" ? _codexConfigLock : _agyConfigLock;
+                lock (cfgLock)
+                {
+                    if (!AntigravityMcpGateway.IsGatewayServerName(entryName))
+                        adapter.Upsert(entryName, written);
+
+                    if (appId == "claude")
+                        CliAppAdapters.EnsureClaudeGatewayRegistered(adapter, _env, AntigravityMcpGateway.ServerName, gw.Url);
+                    else if (adapter is CodexAdapter codex)
+                        codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, gw.Url);
+                    else if (adapter is AntigravityAdapter agy)
+                        agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, gw.Url);
+                }
+
+                var addedAt = gw.UpsertBackend(entryName, written);
+                lock (_lock)
+                {
+                    var (backends, timestamps) = GatewayStorageLocked(appId);
+                    backends[entryName] = written.Clone();
+                    timestamps[entryName] = addedAt;
+                    _settings.Core.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == entryName);
+                    _settings.Core.Bindings.Add(new AppBinding
+                    {
+                        AppId = appId,
+                        EntryName = entryName,
+                        Fingerprint = written.Fingerprint(),
+                        Source = source
+                    });
+                }
+                SaveSettings();
+                ReloadApp(appId);
+                if (adapter is CodexAdapter cx)
+                {
+                    _ = Task.Run(async () =>
+                    {
+                        if (await cx.TryReloadControlSocketAsync(_cts.Token).ConfigureAwait(false))
+                            _codexGateway.MarkNativeReloadVerified(DateTimeOffset.UtcNow, currentSessionsReloaded: true);
+                    });
+                }
+                Log("MOUNT", $"Mounted \"{entryName}\" -> {adapter.Name} (native + hot-reload gateway)");
+                NotifyChanged();
+                return (true, $"Mounted \"{entryName}\" to {adapter.Name} (hot-reload active)");
+            }
+
+            adapter.Upsert(entryName, written);
+            lock (_lock)
+            {
+                _settings.Core.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == entryName);
+                _settings.Core.Bindings.Add(new AppBinding
+                {
+                    AppId = appId,
+                    EntryName = entryName,
+                    Fingerprint = written.Fingerprint(),
+                    Source = source
+                });
+            }
+            SaveSettings();
+            ReloadApp(appId);
+            Log("MOUNT", $"Mounted \"{entryName}\" -> {adapter.Name}");
+            NotifyChanged();
+            return (true, $"Mounted \"{entryName}\" to {adapter.Name}");
+        }
+        catch (Exception ex)
+        {
+            Log("ERR", $"Mount \"{entryName}\" -> {adapter.Name} failed: {ex.Message}");
+            return (false, $"Failed: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) UnmountFromApp(string appId, string entryName)
+    {
+        var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+        if (adapter is null) return (false, $"Unknown app: {appId}");
+        try
+        {
+            var gw = GatewayFor(appId);
+            if (gw is not null)
+            {
+                gw.RemoveBackend(entryName);
+                var cfgLock = appId == "claude" ? _claudeConfigLock : appId == "codex" ? _codexConfigLock : _agyConfigLock;
+                lock (cfgLock)
+                {
+                    try { adapter.Remove(entryName); } catch (InvalidDataException) { }
+                }
+                lock (_lock)
+                {
+                    var (backends, timestamps) = GatewayStorageLocked(appId);
+                    backends.Remove(entryName);
+                    timestamps.Remove(entryName);
+                    _settings.Core.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == entryName);
+                }
+                SaveSettings();
+                ReloadApp(appId);
+                if (adapter is CodexAdapter cx) _ = cx.TryReloadControlSocketAsync(_cts.Token);
+                Log("UNMOUNT", $"Unmounted \"{entryName}\" from {adapter.Name}");
+                NotifyChanged();
+                return (true, $"Unmounted \"{entryName}\" from {adapter.Name}");
+            }
+
+            adapter.Remove(entryName);
+            lock (_lock) _settings.Core.Bindings.RemoveAll(b => b.AppId == appId && b.EntryName == entryName);
+            SaveSettings();
+            ReloadApp(appId);
+            Log("UNMOUNT", $"Unmounted \"{entryName}\" from {adapter.Name}");
+            NotifyChanged();
+            return (true, $"Unmounted \"{entryName}\" from {adapter.Name}");
+        }
+        catch (Exception ex)
+        {
+            Log("ERR", $"Unmount \"{entryName}\" from {adapter.Name} failed: {ex.Message}");
+            return (false, $"Failed: {ex.Message}");
+        }
+    }
+
+    public (bool Ok, string Message) ToggleLocalMount(LocalMcpRow row, string appId)
+    {
+        if (row.Kind == ServiceKind.Shell)
+        {
+            var entryName = LocalShellEntryName;
+            if (row.MountedApps.Contains(appId)) return UnmountFromApp(appId, entryName);
+            McpDefinition? def;
+            lock (_lock) def = LocalShellDefinitionLocked();
+            if (def is null) return (false, "Local shell port not assigned yet");
+            return MountToApp(appId, entryName, def, LocalShellSource);
+        }
+
+        if (row.MountedApps.Contains(appId)) return UnmountFromApp(appId, row.Name);
+        return MountToApp(appId, row.Name, row.Definition, "copy");
+    }
+
+    public (bool Ok, string Message) ToggleRemoteMount(RemoteServiceView remote, string appId)
+    {
+        if (remote.MountedApps.Contains(appId)) return UnmountFromApp(appId, remote.EntryName);
+        var def = McpDefinition.ForUrl($"http://{remote.DeviceIp}:{remote.Service.Port}{remote.Service.Path}");
+        return MountToApp(appId, remote.EntryName, def, $"remote:{remote.DeviceId}/{remote.Service.Id}");
+    }
+
+    public (bool Ok, string Message) AddLocalMcp(string name, McpDefinition def)
+    {
+        name = name.Trim();
+        if (string.IsNullOrEmpty(name)) return (false, "Name cannot be empty");
+        lock (_lock)
+        {
+            if (_settings.Core.Services.Any(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase) && !s.Auto))
+                return (false, $"Service \"{name}\" already exists");
+            var kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
+            _settings.Core.Services.Add(new LocalService
+            {
+                Id = ServiceIds.Unique(ServiceIds.FromName(name), id => _settings.Core.Services.Any(x => x.Id == id)),
+                Name = name,
+                Kind = kind,
+                Definition = def.Clone(),
+                Auto = false
+            });
+            AssignPortsLocked();
+        }
+        SaveSettings();
+        _ = SyncGatewayAsync();
+        ProbeDefinition("l:" + name, def);
+        Log("ADD", $"Added manual MCP \"{name}\" ({def.Summary()})");
+        NotifyChanged();
+        return (true, $"Added \"{name}\"");
+    }
+
+    public (bool Ok, string Message) DeleteLocalMcp(string name)
+    {
+        bool removed;
+        lock (_lock)
+        {
+            removed = _settings.Core.Services.RemoveAll(s => !s.Auto && string.Equals(s.Name, name, StringComparison.Ordinal)) > 0;
+        }
+        if (!removed) return (false, "Only manually added MCPs can be deleted here");
+        SaveSettings();
+        _ = SyncGatewayAsync();
+        Log("DEL", $"Deleted manual MCP \"{name}\"");
+        NotifyChanged();
+        return (true, $"Deleted \"{name}\"");
+    }
+
+    // ---------------- 服务协调与端口分配 ----------------
+
+    private void ReconcileServices()
+    {
+        bool changed = false;
+        lock (_lock)
+        {
+            foreach (var (name, def) in CollectAppMcpsLocked())
+            {
+                var kind = def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio;
+                var existing = _settings.Core.Services.FirstOrDefault(s => s.Kind is ServiceKind.Http or ServiceKind.Stdio && s.Name == name);
+                if (existing is null)
+                {
+                    _settings.Core.Services.Add(new LocalService
+                    {
+                        Id = ServiceIds.Unique(ServiceIds.FromName(name), id => _settings.Core.Services.Any(x => x.Id == id)),
+                        Name = name,
+                        Kind = kind,
+                        Definition = def.Clone(),
+                        Auto = true
+                    });
+                    changed = true;
+                }
+                else if (existing.Kind != kind || existing.Definition.Fingerprint() != def.Fingerprint())
+                {
+                    existing.Kind = kind;
+                    existing.Definition = def.Clone();
+                    changed = true;
+                }
+            }
+
+            if (_settings.Core.ShellEnabled && !_settings.Core.Services.Any(s => s.Kind == ServiceKind.Shell))
+            {
+                _settings.Core.Services.Add(new LocalService
+                {
+                    Id = ServiceIds.Unique(ShellAccess.ServiceId, id => _settings.Core.Services.Any(x => x.Id == id)),
+                    Name = ShellAccess.EntryBaseName,
+                    Kind = ServiceKind.Shell,
+                    Auto = true
+                });
+                changed = true;
+            }
+
+            foreach (var c in _clis)
+            {
+                if (_settings.Core.Services.Any(x => x.Kind == ServiceKind.Cli && PathEquals(x.CliPath, c.Path))) continue;
+                _settings.Core.Services.Add(new LocalService
+                {
+                    Id = ServiceIds.Unique(ServiceIds.FromName(c.Name), id => _settings.Core.Services.Any(x => x.Id == id)),
+                    Name = c.DisplayName,
+                    Kind = ServiceKind.Cli,
+                    CliPath = c.Path,
+                    CliDescription = c.Description,
+                    Auto = true
+                });
+                changed = true;
+            }
+
+            changed |= AssignPortsLocked();
+        }
+        if (changed)
+        {
+            SaveSettings();
+            _ = SyncGatewayAsync();
+        }
+    }
+
+    private Dictionary<string, McpDefinition> CollectAppMcpsLocked()
+    {
+        var map = new Dictionary<string, McpDefinition>(StringComparer.Ordinal);
+        foreach (var a in _adapters)
+        {
+            if (!_apps.TryGetValue(a.Id, out var st)) continue;
+            foreach (var e in st.Entries)
+            {
+                if (IsManagedEntryLocked(a.Id, e.Name)) continue;
+                map.TryAdd(e.Name, e.Definition);
+            }
+        }
+        foreach (var e in _projectEntries)
+        {
+            map.TryAdd(e.Name, e.Definition);
+        }
+        return map;
+    }
+
+    private bool IsManagedEntryLocked(string appId, string name) =>
+        _settings.Core.Bindings.Any(b => b.AppId == appId && b.EntryName == name &&
+            (b.Source.StartsWith("remote:", StringComparison.Ordinal) || b.Source == LocalShellSource));
+
+    private bool AssignPortsLocked()
+    {
+        bool changed = false;
+        foreach (var s in _settings.Core.Services)
+        {
+            bool bad = s.Port == 0 || s.Port == CatalogProtocol.Port || !_settings.Core.InPortRange(s.Port)
+                || _settings.Core.Services.Any(x => x.Id != s.Id && x.Port == s.Port);
+            if (!bad) continue;
+            int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? u.Port : 0;
+            s.Port = 0;
+            s.Port = wanted > 0 && wanted != CatalogProtocol.Port && _settings.Core.InPortRange(wanted)
+                && !_settings.Core.Services.Any(x => x.Id != s.Id && x.Port == wanted)
+                ? wanted
+                : AllocatePortLocked(s.Id);
+            changed = true;
+        }
+        return changed;
+    }
+
+    private int AllocatePortLocked(string? exceptServiceId = null)
+    {
+        for (int p = _settings.Core.PortStart; p <= _settings.Core.PortEnd; p++)
+        {
+            if (p == CatalogProtocol.Port) continue;
+            if (_settings.Core.Services.Any(s => s.Id != exceptServiceId && s.Port == p)) continue;
+            if (!Gateway.IsPortFree(p)) continue;
+            return p;
+        }
+        return 0;
+    }
+
+    private List<LocalService> ServedServices()
+    {
+        lock (_lock)
+        {
+            var inApps = CollectAppMcpsLocked().Keys.ToHashSet(StringComparer.Ordinal);
+            return _settings.Core.Services.Where(s => s.Port != 0 && s.Kind switch
+            {
+                ServiceKind.Cli => !_clisScanned || _clis.Any(c => PathEquals(c.Path, s.CliPath)),
+                ServiceKind.Shell => _settings.Core.ShellEnabled,
+                _ => (!s.Auto || inApps.Contains(s.Name)) && IsServable(s.Definition)
+            }).ToList();
+        }
+    }
+
+    private static bool IsServable(McpDefinition def) => def.IsRemote
+        ? Uri.TryCreate(def.Url, UriKind.Absolute, out var u) && u.Scheme == "http"
+        : !string.IsNullOrWhiteSpace(def.Command);
+
+    public async Task SyncGatewayAsync()
+    {
+        await _syncGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var addresses = HostNetworks.RunningAddresses(_network.GetNetworksSnapshot());
+            _gateway.SetAddresses(addresses);
+            await _gateway.SyncServicesAsync(ServedServices()).ConfigureAwait(false);
+        }
+        finally
+        {
+            _syncGate.Release();
+        }
+        NotifyChanged();
+    }
+
+    // ---------------- 探测与 CLI 扫描 ----------------
+
+    public void ProbeMissing()
+    {
+        foreach (var row in GetLocalRows())
+        {
+            if (row.Kind is ServiceKind.Cli or ServiceKind.Shell) continue;
+            string key = "l:" + row.Name;
+            if (_probeFp.TryGetValue(key, out var fp) && fp == row.Definition.Fingerprint()) continue;
+            ProbeDefinition(key, row.Definition);
+        }
+    }
+
+    public Task ProbeRowAsync(LocalMcpRow row)
+    {
+        if (row.Kind is ServiceKind.Cli or ServiceKind.Shell) return Task.CompletedTask;
+        return ProbeDefinition("l:" + row.Name, row.Definition);
+    }
+
+    private Task ProbeDefinition(string key, McpDefinition def)
+    {
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!_probing.TryAdd(key, done.Task)) return _probing.TryGetValue(key, out var running) ? running : Task.CompletedTask;
+        _probeFp[key] = def.Fingerprint();
+        NotifyChanged();
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await _probeGate.WaitAsync(_cts.Token).ConfigureAwait(false);
+                try
+                {
+                    _probes[key] = def.IsRemote
+                        ? await McpClient.ProbeHttpAsync(def.Url ?? string.Empty, def.Headers, def.Transport, TimeSpan.FromSeconds(15), _cts.Token).ConfigureAwait(false)
+                        : await McpClient.ProbeStdioAsync(def, TimeSpan.FromSeconds(30), _cts.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    _probeGate.Release();
+                }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                _probing.TryRemove(key, out _);
+                Interlocked.Increment(ref _rev);
+                _network.UpdateDiscoveryMeta(DiscoveryMeta());
+                NotifyChanged();
+                done.TrySetResult();
+            }
+        });
+        return done.Task;
+    }
+
+    private async Task ScanClisAsync()
+    {
+        try
+        {
+            var found = await CliCatalog.DetectAsync(_settings.Core.CustomClis, _cts.Token).ConfigureAwait(false);
+            lock (_lock)
+            {
+                _clis = found.Where(c => !_settings.Core.HiddenClis.Contains(c.Name)).ToList();
+                _clisScanned = true;
+            }
+            ReconcileServices();
+            await SyncGatewayAsync().ConfigureAwait(false);
+            Log("CLI", $"Detected {_clis.Count} local CLI tool(s)");
+        }
+        catch
+        {
+        }
+    }
+
+    // ---------------- 远端设备发现与目录拉取 ----------------
+
+    public async Task RefreshRemotesAsync()
+    {
+        var networks = _network.GetNetworksSnapshot();
+        List<ServicePeerInfo> peers;
+        List<string> manualPeers;
+        lock (_lock)
+        {
+            peers = [.. _servicePeers];
+            manualPeers = [.. _settings.ManualPeers];
+        }
+
+        var targets = new Dictionary<string, (string Ip, bool ViaGateway, string NetId, string NetName, string Hostname)>(StringComparer.Ordinal);
+        foreach (var p in ServicePeerMeta.OrderByRoute(peers))
+        {
+            var id = ServicePeerMeta.DeviceId(p, CatalogProtocol.IsValidDeviceId);
+            if (id is null || id == _deviceId) continue;
+            if (!HostNetworks.IsTrustedNetwork(networks, p.NetworkId)) continue;
+            var ip = HostNetworks.StripPrefix(p.Ipv4) ?? string.Empty;
+            if (string.IsNullOrEmpty(ip)) continue;
+            targets.TryAdd(id, (ip, PortGatewayClient.UsesGateway(p), p.NetworkId, p.NetworkName, p.Hostname));
+        }
+
+        // 手动添加的直连对端 IP
+        foreach (var ip in manualPeers)
+        {
+            if (targets.Values.Any(t => t.Ip == ip)) continue;
+            targets["manual:" + ip] = (ip, true, "manual", "Manual", ip);
+        }
+
+        lock (_lock)
+        {
+            foreach (var r in _remotes.Values)
+            {
+                if (!targets.ContainsKey(r.Key)) r.Online = false;
+            }
+        }
+
+        await Task.WhenAll(targets.Select(async kv =>
+        {
+            var (key, t) = (kv.Key, kv.Value);
+            var localBind = HostNetworks.LocalAddressFor(networks, t.NetId);
+            CatalogDocument? doc = null;
+            string? err = null;
+            try
+            {
+                doc = await CatalogClient.GetAsync(t.Ip, t.ViaGateway, _deviceId, DeviceName, localBind, null, _cts.Token).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (t.ViaGateway)
+            {
+                // 若通过 65000 网关失败，尝试直连 65000 兼容旧版本
+                try
+                {
+                    doc = await CatalogClient.GetAsync(t.Ip, false, _deviceId, DeviceName, localBind, null, _cts.Token).ConfigureAwait(false);
+                }
+                catch
+                {
+                    err = McpClient.Describe(ex);
+                }
+            }
+            catch (Exception ex)
+            {
+                err = McpClient.Describe(ex);
+            }
+
+            lock (_lock)
+            {
+                var realKey = doc is { Id.Length: > 0 } ? doc.Id : key;
+                if (!_remotes.TryGetValue(realKey, out var state))
+                    _remotes[realKey] = state = new RemotePeerState { Key = realKey, Id = doc?.Id ?? key };
+                state.Ip = t.Ip;
+                state.NetworkId = t.NetId;
+                state.NetworkName = t.NetName;
+                state.Online = doc is not null;
+                if (doc is not null)
+                {
+                    state.Id = doc.Id;
+                    state.Name = doc.Name.Length > 0 ? doc.Name : t.Hostname;
+                    state.Os = doc.Os;
+                    state.Catalog = doc;
+                    state.Error = null;
+                }
+                else
+                {
+                    state.Name = t.Hostname;
+                    state.Error = err;
+                }
+            }
+        })).ConfigureAwait(false);
+
+        NotifyChanged();
+    }
+
+    public (bool Ok, string Message) AddManualPeer(string ip)
+    {
+        ip = ip.Trim();
+        if (!IPAddress.TryParse(ip, out var parsed) || parsed.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            return (false, "Invalid IPv4 address");
+        lock (_lock)
+        {
+            if (!_settings.ManualPeers.Contains(ip, StringComparer.Ordinal))
+                _settings.ManualPeers.Add(ip);
+        }
+        _network.SetManualPeers(_settings.ManualPeers);
+        SaveSettings();
+        _ = RefreshRemotesAsync();
+        Log("NET", $"Added direct peer {ip}");
+        return (true, $"Added peer {ip}");
+    }
+
+    public (bool Ok, string Message) RemoveManualPeer(string ip)
+    {
+        lock (_lock)
+        {
+            _settings.ManualPeers.RemoveAll(x => string.Equals(x, ip, StringComparison.Ordinal));
+            _remotes.Remove("manual:" + ip);
+        }
+        _network.SetManualPeers(_settings.ManualPeers);
+        SaveSettings();
+        NotifyChanged();
+        return (true, $"Removed peer {ip}");
+    }
+
+    public string CycleCliDisplayMode()
+    {
+        string next;
+        lock (_lock)
+        {
+            var cur = CliDisplayModes.Normalize(_settings.Core.CliDisplay, _settings.Core.ShowLocalClis);
+            next = cur switch
+            {
+                CliDisplayModes.RemoteOnly => CliDisplayModes.All,
+                CliDisplayModes.All => CliDisplayModes.None,
+                _ => CliDisplayModes.RemoteOnly
+            };
+            _settings.Core.CliDisplay = next;
+            _settings.Core.ShowLocalClis = next == CliDisplayModes.All;
+        }
+        SaveSettings();
+        return next;
+    }
+
+    public bool ToggleShellAdmin()
+    {
+        bool val;
+        lock (_lock)
+        {
+            _settings.Core.ShellAdmin = !_settings.Core.ShellAdmin;
+            val = _settings.Core.ShellAdmin;
+        }
+        SaveSettings();
+        return val;
+    }
+
+    public bool ToggleAutoRegisterGateways()
+    {
+        bool val;
+        lock (_lock)
+        {
+            _settings.AutoRegisterGateways = !_settings.AutoRegisterGateways;
+            val = _settings.AutoRegisterGateways;
+        }
+        SaveSettings();
+        return val;
+    }
+
+    public string CliDisplayMode
+    {
+        get { lock (_lock) return CliDisplayModes.Normalize(_settings.Core.CliDisplay, _settings.Core.ShowLocalClis); }
+    }
+
+    public bool ShellAdmin
+    {
+        get { lock (_lock) return _settings.Core.ShellAdmin; }
+    }
+
+    public bool AutoRegisterGateways
+    {
+        get { lock (_lock) return _settings.AutoRegisterGateways; }
+    }
+
+    public (int Start, int End) PortRange
+    {
+        get { lock (_lock) return (_settings.Core.PortStart, _settings.Core.PortEnd); }
+    }
+
+    public IReadOnlyList<string> ManualPeers
+    {
+        get { lock (_lock) return [.. _settings.ManualPeers]; }
+    }
+
+    public IReadOnlyList<EmcpNetworkConfig> SavedNetworks
+    {
+        get { lock (_lock) return [.. _settings.SavedNetworks]; }
+    }
+
+    public async Task<(bool Ok, string Message)> SaveAndStartNetworkAsync(EmcpNetworkConfig config, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(config.Name)) return (false, "Network name is required");
+        if (string.IsNullOrWhiteSpace(config.Id)) config.Id = ServiceIds.FromName(config.Name);
+        lock (_lock)
+        {
+            _settings.SavedNetworks.RemoveAll(n => n.Id == config.Id);
+            _settings.SavedNetworks.Add(config);
+        }
+        SaveSettings();
+        return await _network.StartManagedNetworkAsync(config, ct).ConfigureAwait(false);
+    }
+
+    // ---------------- IGatewayHost 实现（100% 兼容 EasyTier-With-Extension 协议） ----------------
+
+    private static IPAddress NormalizeIp(IPAddress ip) => ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+    private static bool IsLoopback(IPAddress ip) => ip.Equals(IPAddress.Loopback) || ip.Equals(IPAddress.IPv6Loopback);
+
+    private bool IsTrustedIp(IPAddress ip)
+    {
+        var norm = NormalizeIp(ip);
+        var text = norm.ToString();
+        var networks = _network.GetNetworksSnapshot();
+        if (HostNetworks.IsTrustedAddress(networks, norm)) return true;
+        lock (_lock)
+        {
+            if (_settings.ManualPeers.Contains(text, StringComparer.Ordinal)) return true;
+            return _servicePeers.Any(p => HostNetworks.StripPrefix(p.Ipv4) == text && HostNetworks.IsTrustedNetwork(networks, p.NetworkId));
+        }
+    }
+
+    private string ShareStateFor(IPEndPoint remote, out bool trusted)
+    {
+        trusted = false;
+        if (IsLoopback(NormalizeIp(remote.Address))) return CatalogShareState.Shared;
+        trusted = IsTrustedIp(remote.Address);
+        return trusted ? CatalogShareState.Shared : CatalogShareState.None;
+    }
+
+    public Task<AccessDecision> AuthorizeAsync(LocalService service, IPEndPoint remote, string? key, CancellationToken ct)
+    {
+        if (service.Kind == ServiceKind.Shell)
+        {
+            var ip = NormalizeIp(remote.Address);
+            if (IsLoopback(ip))
+            {
+                string expected;
+                lock (_lock) expected = _settings.Core.ShellLocalKey;
+                bool ok = key is not null && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(key), Encoding.UTF8.GetBytes(expected));
+                return Task.FromResult(ok ? AccessDecision.Allow : AccessDecision.Deny("Local shell requires emcp local key"));
+            }
+        }
+        return Task.FromResult(ShareStateFor(remote, out _) == CatalogShareState.Shared
+            ? AccessDecision.Allow
+            : AccessDecision.Deny($"{DeviceName} only shares MCP on trusted networks"));
+    }
+
+    public McpCaller DescribeCaller(IPEndPoint remote)
+    {
+        var ip = NormalizeIp(remote.Address).ToString();
+        return new McpCaller(DeviceKeys.ForIp(ip), ip, ip);
+    }
+
+    public void OnNativeRequest(LocalService service, IPEndPoint remote)
+    {
+        if (!IsLoopback(NormalizeIp(remote.Address))) return;
+        string entryName = service.Kind == ServiceKind.Shell ? LocalShellEntryName : service.Name;
+        if (_claudeGateway.GetBackendAddedAtUtc(entryName) is { } clTs) _claudeGateway.MarkNativeReloadVerified(clTs);
+        if (_codexGateway.GetBackendAddedAtUtc(entryName) is { } cxTs) _codexGateway.MarkNativeReloadVerified(cxTs);
+        if (_antigravityGateway.GetBackendAddedAtUtc(entryName) is { } agTs) _antigravityGateway.MarkNativeReloadVerified(agTs);
+    }
+
+    public CatalogDocument BuildCatalog(IPEndPoint remote, string? claimedId, string claimedName, string? key)
+    {
+        string state = ShareStateFor(remote, out bool trusted);
+        var doc = new CatalogDocument
+        {
+            Id = _deviceId,
+            Name = DeviceName,
+            Os = OperatingSystem.IsWindows() ? "windows" : OperatingSystem.IsMacOS() ? "macos" : "linux",
+            State = state,
+            Trusted = trusted
+        };
+        if (state != CatalogShareState.Shared) return doc;
+
+        var services = ServedServices();
+        List<CliInfo> clis;
+        lock (_lock) clis = [.. _clis];
+
+        foreach (var s in services)
+        {
+            var status = _gateway.StatusOf(s.Id);
+            var entry = new CatalogService
+            {
+                Id = s.Id,
+                Name = s.Name,
+                Kind = s.Kind.ToString().ToLowerInvariant(),
+                Port = s.Port,
+                Path = s.PublicPath,
+                Running = status?.Running ?? false,
+                Error = status?.Error,
+                Sessions = status?.Sessions ?? 0
+            };
+            if (s.Kind is ServiceKind.Cli or ServiceKind.Shell)
+            {
+                var target = CliTargetFor(s);
+                var tools = CliBackend.ToolDefinitions(target);
+                entry.ServerName = "easytier-cli-" + s.Id;
+                if (target.IsShell) entry.Admin = target.Admin;
+                entry.ToolCount = tools.Count;
+                entry.Tools = tools.Select(t => new CatalogTool { Name = JsonRpc.GetString(t, "name") ?? "", Description = JsonRpc.GetString(t, "description") }).ToList();
+            }
+            else if (_probes.TryGetValue("l:" + s.Name, out var probe) && probe.Ok)
+            {
+                entry.ServerName = probe.ServerName;
+                entry.ToolCount = probe.Tools.Count;
+                entry.Tools = probe.Tools.Select(t => new CatalogTool { Name = t.Name, Description = t.Description }).ToList();
+            }
+            doc.Services.Add(entry);
+        }
+
+        foreach (var c in clis)
+        {
+            doc.Clis.Add(new CatalogCli { Name = c.Name, DisplayName = c.DisplayName, Version = c.Version });
+        }
+        return doc;
+    }
+
+    public Task<CatalogReply> PairAsync(IPEndPoint remote, string? claimedId, string claimedName, CatalogPairBody body, CancellationToken ct) =>
+        Task.FromResult(ShareStateFor(remote, out _) == CatalogShareState.Shared
+            ? new CatalogReply { Ok = true }
+            : new CatalogReply { Ok = false, Message = "Only trusted networks are shared" });
+
+    public CatalogReply Unpair(IPEndPoint remote, string? claimedId, string? key) => new() { Ok = true };
+
+    public CliTarget CliTargetFor(LocalService service)
+    {
+        if (service.Kind == ServiceKind.Shell)
+        {
+            bool admin;
+            lock (_lock) admin = _settings.Core.ShellAdmin;
+            var (shellPath, _, shellName) = ShellAccess.Resolve();
+            return new CliTarget(service.Id, ShellAccess.DisplayName, shellPath, shellName, "Shell on this device", null, DeviceName, IsShell: true, Admin: admin);
+        }
+        CliInfo? info;
+        lock (_lock) info = _clis.FirstOrDefault(c => PathEquals(c.Path, service.CliPath));
+        return new CliTarget(service.Id, info?.DisplayName ?? service.Name, service.CliPath ?? "", info?.Version ?? "",
+            service.CliDescription ?? info?.Description ?? "Command-line tool", service.CliCwd, DeviceName);
+    }
+
+    public void OnCliCall(CliCallRecord record)
+    {
+        try
+        {
+            File.AppendAllText(_files.PathOf("audit.log"), JsonSerializer.Serialize(record, McpJson.Options) + "\n");
+            Log("AUDIT", $"CLI call {record.Cli} from {record.Device} ({record.RemoteIp}) exit={record.ExitCode} ({record.DurationMs}ms)");
+        }
+        catch
+        {
+        }
+    }
+
+    // ---------------- 只读视图快照（供 TUI 与 CLI 子命令渲染） ----------------
+
+    public string LocalShellEntryName => ServiceIds.FromName($"{ShellAccess.EntryBaseName}-{DeviceName}");
+
+    private McpDefinition? LocalShellDefinitionLocked()
+    {
+        if (_settings.Core.Services.FirstOrDefault(x => x.Kind == ServiceKind.Shell) is not { Port: > 0 } s) return null;
+        var def = McpDefinition.ForUrl($"http://127.0.0.1:{s.Port}{s.PublicPath}");
+        def.Headers[CatalogProtocol.KeyHeader] = _settings.Core.ShellLocalKey;
+        return def;
+    }
+
+    public IReadOnlyList<AppSummary> GetAppSummaries()
+    {
+        lock (_lock)
+        {
+            return _adapters.Select(a =>
+            {
+                _apps.TryGetValue(a.Id, out var st);
+                return new AppSummary(
+                    a.Id,
+                    a.Name,
+                    a.ConfigPath,
+                    st.Installed,
+                    st.Entries?.Count ?? 0,
+                    st.Error,
+                    GatewayFor(a.Id) is not null);
+            }).ToList();
+        }
+    }
+
+    public IReadOnlyList<LocalMcpRow> GetLocalRows()
+    {
+        var rows = new List<LocalMcpRow>();
+        lock (_lock)
+        {
+            var byName = new Dictionary<string, (McpDefinition Def, HashSet<string> Apps, bool IsProject)>(StringComparer.Ordinal);
+            foreach (var a in _adapters)
+            {
+                if (!_apps.TryGetValue(a.Id, out var st)) continue;
+                foreach (var e in st.Entries)
+                {
+                    if (IsManagedEntryLocked(a.Id, e.Name)) continue;
+                    if (!byName.TryGetValue(e.Name, out var entry))
+                        byName[e.Name] = entry = (e.Definition, new HashSet<string>(StringComparer.Ordinal), false);
+                    entry.Apps.Add(a.Id);
+                }
+            }
+            foreach (var e in _projectEntries)
+            {
+                if (!byName.ContainsKey(e.Name))
+                    byName[e.Name] = (e.Definition, new HashSet<string>(StringComparer.Ordinal), true);
+            }
+
+            foreach (var (name, item) in byName)
+            {
+                var svc = _settings.Core.Services.FirstOrDefault(s => s.Kind is ServiceKind.Http or ServiceKind.Stdio && s.Name == name);
+                var status = svc is not null ? _gateway.StatusOf(svc.Id) : null;
+                _probes.TryGetValue("l:" + name, out var probe);
+                rows.Add(new LocalMcpRow(
+                    name,
+                    svc?.Id ?? ServiceIds.FromName(name),
+                    item.Def.IsRemote ? ServiceKind.Http : ServiceKind.Stdio,
+                    item.Def,
+                    item.Apps,
+                    svc?.Port ?? 0,
+                    status?.Running ?? false,
+                    status?.Sessions ?? 0,
+                    svc?.Auto ?? true,
+                    item.IsProject,
+                    probe,
+                    _probing.ContainsKey("l:" + name)));
+            }
+
+            foreach (var s in _settings.Core.Services.Where(s => s.Kind is ServiceKind.Http or ServiceKind.Stdio && !s.Auto && !byName.ContainsKey(s.Name)))
+            {
+                var status = _gateway.StatusOf(s.Id);
+                _probes.TryGetValue("l:" + s.Name, out var probe);
+                rows.Add(new LocalMcpRow(
+                    s.Name,
+                    s.Id,
+                    s.Kind,
+                    s.Definition,
+                    new HashSet<string>(StringComparer.Ordinal),
+                    s.Port,
+                    status?.Running ?? false,
+                    status?.Sessions ?? 0,
+                    false,
+                    false,
+                    probe,
+                    _probing.ContainsKey("l:" + s.Name)));
+            }
+
+            // Full Shell Access
+            if (_settings.Core.Services.FirstOrDefault(s => s.Kind == ServiceKind.Shell) is { } shellSvc)
+            {
+                var shellApps = _settings.Core.Bindings
+                    .Where(b => b.Source == LocalShellSource)
+                    .Where(b => _apps.TryGetValue(b.AppId, out var st) && st.Entries.Any(e => e.Name == b.EntryName))
+                    .Select(b => b.AppId)
+                    .ToHashSet(StringComparer.Ordinal);
+                var status = _gateway.StatusOf(shellSvc.Id);
+                rows.Add(new LocalMcpRow(
+                    ShellAccess.DisplayName,
+                    shellSvc.Id,
+                    ServiceKind.Shell,
+                    LocalShellDefinitionLocked() ?? new McpDefinition(),
+                    shellApps,
+                    shellSvc.Port,
+                    status?.Running ?? false,
+                    status?.Sessions ?? 0,
+                    true,
+                    false,
+                    null,
+                    false));
+            }
+
+            // 本机 CLI（仅当显示模式为 all 时列出）
+            if (_settings.Core.ShowLocalCliRows)
+            {
+                foreach (var s in _settings.Core.Services.Where(s => s.Kind == ServiceKind.Cli))
+                {
+                    var status = _gateway.StatusOf(s.Id);
+                    rows.Add(new LocalMcpRow(
+                        s.Name,
+                        s.Id,
+                        ServiceKind.Cli,
+                        new McpDefinition { Transport = McpTransport.Stdio, Command = s.CliPath },
+                        new HashSet<string>(StringComparer.Ordinal),
+                        s.Port,
+                        status?.Running ?? false,
+                        status?.Sessions ?? 0,
+                        true,
+                        false,
+                        null,
+                        false));
+                }
+            }
+        }
+
+        return rows
+            .OrderBy(r => r.Kind switch { ServiceKind.Http => 0, ServiceKind.Stdio => 1, ServiceKind.Shell => 2, _ => 3 })
+            .ThenBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public IReadOnlyList<RemoteDeviceView> GetRemoteDevices()
+    {
+        lock (_lock)
+        {
+            var result = new List<RemoteDeviceView>();
+            bool showRemoteCli = _settings.Core.ShowRemoteCliRows;
+            foreach (var d in _remotes.Values.OrderByDescending(x => x.Online).ThenBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var svcs = new List<RemoteServiceView>();
+                if (d.Catalog is { State: CatalogShareState.Shared } cat)
+                {
+                    foreach (var s in cat.Services)
+                    {
+                        if (s.Kind == "cli" && !showRemoteCli) continue;
+                        var entryName = ServiceIds.FromName($"{s.Name}-{d.Name}");
+                        var source = $"remote:{d.Id}/{s.Id}";
+                        var mounted = _settings.Core.Bindings
+                            .Where(b => b.Source == source)
+                            .Where(b => _apps.TryGetValue(b.AppId, out var st) && st.Entries.Any(e => e.Name == b.EntryName))
+                            .Select(b => b.AppId)
+                            .ToHashSet(StringComparer.Ordinal);
+                        svcs.Add(new RemoteServiceView(d.Id, d.Name, d.Ip, s, entryName, mounted));
+                    }
+                }
+                result.Add(new RemoteDeviceView(
+                    d.Id,
+                    d.Name,
+                    d.Ip,
+                    d.Os,
+                    d.NetworkId,
+                    d.NetworkName,
+                    d.Online,
+                    d.Catalog?.State ?? (d.Error is not null ? "error" : "offline"),
+                    d.Error,
+                    svcs));
+            }
+            return result;
+        }
+    }
+
+    public IReadOnlyList<GatewayInfo> GetGatewayInfos()
+    {
+        var list = new List<GatewayInfo>();
+        AddGatewayInfo(list, "claude", "Claude Code CLI", "compat meta-tools + list_changed + dual-write ~/.claude.json", _claudeGateway, false);
+        var codexAdapter = _adapters.OfType<CodexAdapter>().FirstOrDefault();
+        bool codexSock = codexAdapter is not null && File.Exists(codexAdapter.ControlSocketPath);
+        AddGatewayInfo(list, "codex", "Codex CLI / App", "compat meta-tools + list_changed + control socket + config.toml", _codexGateway, codexSock);
+        AddGatewayInfo(list, "antigravity", "Antigravity CLI", "native notifications/tools/list_changed + mcp_config.json", _antigravityGateway, false);
+        return list;
+    }
+
+    private void AddGatewayInfo(List<GatewayInfo> list, string appId, string appName, string mode, AntigravityMcpGateway gw, bool controlSocket)
+    {
+        bool registered = false;
+        var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+        if (adapter is not null)
+        {
+            try
+            {
+                registered = adapter.Read().Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name));
+            }
+            catch
+            {
+            }
+        }
+        var entries = gw.ReadEntries();
+        list.Add(new GatewayInfo(
+            appId,
+            appName,
+            mode,
+            gw.Listening,
+            gw.Url,
+            gw.Port,
+            gw.SessionCount,
+            entries.Count,
+            entries.Select(e => e.Name).ToList(),
+            registered,
+            gw.CompatToolsEnabled,
+            controlSocket));
+    }
+
+    private static bool PathEquals(string? a, string? b) =>
+        a is not null && b is not null && string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
+        _cts.Cancel();
+        _watcher?.Dispose();
+        if (_tickTask is not null)
+        {
+            try { await _tickTask.ConfigureAwait(false); } catch { }
+        }
+        await _claudeGateway.DisposeAsync().ConfigureAwait(false);
+        await _codexGateway.DisposeAsync().ConfigureAwait(false);
+        await _antigravityGateway.DisposeAsync().ConfigureAwait(false);
+        await _gateway.DisposeAsync().ConfigureAwait(false);
+        await _network.DisposeAsync().ConfigureAwait(false);
+        _cts.Dispose();
+    }
+
+    private sealed class RemotePeerState
+    {
+        public string Key { get; init; } = string.Empty;
+        public string Id { get; set; } = string.Empty;
+        public string Name { get; set; } = string.Empty;
+        public string Ip { get; set; } = string.Empty;
+        public string Os { get; set; } = string.Empty;
+        public string NetworkId { get; set; } = string.Empty;
+        public string NetworkName { get; set; } = string.Empty;
+        public bool Online { get; set; }
+        public CatalogDocument? Catalog { get; set; }
+        public string? Error { get; set; }
+    }
+}

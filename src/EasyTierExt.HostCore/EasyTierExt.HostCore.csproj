@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>EasyTierExt.HostCore</AssemblyName>
+    <RootNamespace>EasyTierExt.HostCore</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Emcp.Tests" />
+    <ProjectReference Include="..\EasyTierExt.Contracts\EasyTierExt.Contracts.csproj" />
+  </ItemGroup>
+</Project>
