@@ -50,7 +50,7 @@ emcp
 
 | Command | Description |
 |---|---|
-| `emcp` | Open the interactive TUI |
+| `emcp` | Open the interactive TUI (auto-detects EN / ZH; use `--lang en` or `--lang zh` to override) |
 | `emcp daemon` | Run in headless background mode (for servers / SSH / tmux) |
 | `emcp status` | Show detected AI tools, local MCPs, and network status |
 | `emcp list` | List all local MCP servers |
@@ -62,8 +62,9 @@ emcp
 
 | Key | Action |
 |---|---|
-| `1`–`5` / `Tab` | Switch tabs (Local MCPs / Remote Peers / Hot-Reload / Network / Logs & Config) |
+| `1`–`3` / `Tab` | Switch views (MCPs / Network / System) |
 | `↑` `↓` / `j` `k` | Navigate items |
+| `←` `→` / `f` | Filter MCPs by device |
 | `Enter` / `Space` | Mount or unmount for selected AI tools |
 | `a` | Add a local MCP server or a direct peer IP |
 | `p` / `i` | Probe MCP status / Inspect tool list |

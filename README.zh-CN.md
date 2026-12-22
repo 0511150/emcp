@@ -4,7 +4,7 @@
 
 > **A TUI for MCP sharing** — 专为 Linux 终端与服务器打造的 MCP 管理与跨设备共享工具。
 
-![emcp demo](assets/demo.gif)
+![emcp 演示](assets/demo.zh-CN.gif)
 
 **emcp** 是一款独立的 Linux 终端软件，让你在一个界面里集中管理本机所有 AI 工具的 MCP 配置，并通过组网在多台 Linux 服务器与电脑之间一键共享 MCP、命令行工具和终端。
 
@@ -46,7 +46,7 @@ curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
 
 | 命令 | 说明 |
 |---|---|
-| `emcp` | 打开交互式终端界面 |
+| `emcp` | 打开交互式终端界面（自动识别中英文，也可用 `--lang zh` / `--lang en` 指定） |
 | `emcp daemon` | 无界面后台模式（适合服务器、SSH 或 tmux 常驻） |
 | `emcp status` | 查看已识别的 AI 工具、本机 MCP 与组网状态 |
 | `emcp list` | 列出当前所有本机 MCP |
@@ -58,8 +58,9 @@ curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
 
 | 按键 | 功能 |
 |---|---|
-| `1`–`5` / `Tab` | 切换页面（本机 MCP / 远端设备 / 热加载 / 组网 / 日志与设置） |
+| `1`–`3` / `Tab` | 切换页面（MCP 列表 / 组网 / 系统） |
 | `↑` `↓` / `j` `k` | 上下移动 |
+| `←` `→` / `f` | 按设备筛选 MCP |
 | `Enter` / `Space` | 挂载或取消挂载到指定 AI 工具 |
 | `a` | 添加本机 MCP 或添加对端地址 |
 | `p` / `i` | 检测 MCP 可用性 / 查看工具列表 |

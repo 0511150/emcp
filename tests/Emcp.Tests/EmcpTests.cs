@@ -233,25 +233,35 @@ public sealed class EmcpTests
         engine.AddLocalMcp("中文服务-mcp", McpDefinition.ForUrl("http://127.0.0.1:18888/mcp"));
         var tui = new EmcpTui(engine);
 
+        // English rendering
+        EmcpLang.SetLanguage("en");
         foreach (var tab in Enum.GetValues<TuiTab>())
         {
             tui.CurrentTab = tab;
-            var frame = tui.RenderFrame(100, 28);
+            var frame = tui.RenderFrame(108, 28);
             var lines = frame.ToPlainLines();
             Assert.Equal(28, lines.Length);
             Assert.Contains("emcp — A TUI for MCP sharing", lines[0]);
         }
 
-        // 测试打开 Help 弹窗和 Mount 弹窗
-        tui.CurrentTab = TuiTab.Local;
+        // Help & Mount modals (EN)
+        tui.CurrentTab = TuiTab.Mcps;
         await tui.HandleKeyAsync(new ConsoleKeyInfo('?', ConsoleKey.Oem2, false, false, false));
-        var helpFrame = string.Join("\n", tui.RenderFrame(100, 28).ToPlainLines());
-        Assert.Contains("Global Keys:", helpFrame);
+        var helpFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Navigation:", helpFrame);
 
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
-        var mountFrame = string.Join("\n", tui.RenderFrame(100, 28).ToPlainLines());
-        Assert.Contains("Mount Local:", mountFrame);
+        var mountFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Mount:", mountFrame);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
+
+        // Chinese rendering
+        EmcpLang.SetLanguage("zh");
+        var zhFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("emcp — MCP 共享终端工具", zhFrame);
+        Assert.Contains("详情", zhFrame);
+        EmcpLang.SetLanguage(null);
     }
 
     [Fact]

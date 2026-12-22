@@ -15,7 +15,9 @@ internal static class Program
     internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
     {
         if (!isLinux)
-            return "emcp only supports Linux. On Windows or macOS, please use the built-in MCP Share plugin in EasyTier-With-Extension Desktop.";
+            return EmcpLang.T(
+                "emcp only supports Linux. On Windows or macOS, please use the built-in MCP Share plugin in EasyTier-With-Extension Desktop.",
+                "emcp 仅支持 Linux。Windows 与 macOS 请直接使用 EasyTier-With-Extension 桌面端内置的 MCP 共享插件。");
 
         try
         {
@@ -28,7 +30,9 @@ internal static class Program
                 if (name.Contains("EasyTierClient", StringComparison.OrdinalIgnoreCase)
                     || name.Contains("easytier-with-extension", StringComparison.OrdinalIgnoreCase))
                 {
-                    return "EasyTier-With-Extension Desktop is running on this machine. emcp cannot run alongside the desktop client; please use its built-in MCP Share plugin instead.";
+                    return EmcpLang.T(
+                        "EasyTier-With-Extension Desktop is running on this machine. emcp cannot run alongside the desktop client; please use its built-in MCP Share plugin instead.",
+                        "检测到本机正在运行 EasyTier-With-Extension 桌面端，禁止同时运行 emcp，请直接使用桌面端内置的 MCP 共享插件。");
                 }
             }
         }
@@ -41,6 +45,19 @@ internal static class Program
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+
+        // Parse optional --lang en|zh flag
+        var argList = new List<string>(args.Length);
+        for (int i = 0; i < args.Length; i++)
+        {
+            if (args[i] == "--lang" && i + 1 < args.Length)
+            {
+                EmcpLang.SetLanguage(args[++i]);
+                continue;
+            }
+            argList.Add(args[i]);
+        }
+        args = argList.ToArray();
 
         if (args.Length > 0)
         {
