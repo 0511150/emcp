@@ -1,12 +1,15 @@
 # emcp
 
-> **A TUI for MCP sharing** — 在终端里统一管理、热加载并跨设备共享你的 MCP 工具。
+> **A TUI for MCP sharing** — 专为 Linux 终端与服务器打造的 MCP 管理与跨设备共享工具。
 
 ![emcp demo](../../assets/demo.gif)
 
-**emcp** 是一款独立的跨平台命令行（TUI）软件，让你在一个终端界面里集中管理本机所有 AI 工具的 MCP 配置，并通过组网在多台电脑与服务器之间一键共享 MCP、命令行工具和终端。
+**emcp** 是一款独立的 Linux 命令行（TUI）软件，让你在一个终端界面里集中管理本机所有 AI 工具的 MCP 配置，并通过组网在多台 Linux 服务器与电脑之间一键共享 MCP、命令行工具和终端。
 
-同时，emcp **支持与 EasyTier-With-Extension 的 MCP 共享插件互通**——无论是终端对终端，还是无桌面 Linux 服务器与 Windows / macOS 桌面客户端之间，都可以直接发现并互相挂载工具。
+同时，emcp **支持与 EasyTier-With-Extension 的 MCP 共享插件互通**——无桌面 Linux 服务器运行 emcp，Windows / macOS / Linux 桌面端运行 EasyTier-With-Extension，两端可直接互相发现并挂载工具。
+
+> [!IMPORTANT]
+> **仅支持 Linux（x86_64 / arm64）**，不支持 Windows / macOS，且**禁止在运行 EasyTier-With-Extension 桌面端的设备上安装**。桌面端请直接使用 EasyTier-With-Extension 内置的 MCP 共享插件。
 
 ---
 
@@ -19,33 +22,21 @@
 - **热加载，免重启生效**
   为 Claude Code、Codex、Antigravity 等命令行工具提供热加载支持，新挂载的工具在当前对话中即可直接使用，不必中断会话重启。
 - **独立软件，也与桌面插件互通**
-  不依赖桌面界面，可在 Windows、macOS、Linux 终端和 SSH 服务器上独立运行；也完全兼容 EasyTier-With-Extension 桌面端的 MCP 共享插件。
+  单文件运行，无需依赖桌面环境或运行时；同时可与 EasyTier-With-Extension 桌面端的 MCP 共享插件双向互通。
 - **交互界面 + 后台常驻**
-  日常使用输入 `emcp` 打开交互式 TUI；在服务器上可用 `emcp daemon` 后台运行，随时提供共享服务。
+  日常使用输入 `emcp` 打开交互式 TUI；在服务器上可用 `emcp daemon` 后台常驻运行。
 
 ---
 
-## 快速安装
+## 一行安装（Linux）
 
-需要先安装 [.NET 10 SDK](https://dotnet.microsoft.com/download)。
-
-**Windows (PowerShell)**
-
-```powershell
-git clone https://github.com/0511150/emcp.git
-cd emcp
-.\scripts\install-emcp.ps1
-```
-
-**Linux / macOS**
+无需安装任何依赖，直接下载单文件可执行程序：
 
 ```bash
-git clone https://github.com/0511150/emcp.git
-cd emcp
-bash ./scripts/install-emcp.sh
+curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
 ```
 
-安装完成后，重新打开终端，输入 `emcp` 即可启动。
+安装完成后，输入 `emcp` 即可启动。
 
 ---
 
@@ -54,7 +45,7 @@ bash ./scripts/install-emcp.sh
 | 命令 | 说明 |
 |---|---|
 | `emcp` | 打开交互式 TUI 界面 |
-| `emcp daemon` | 无界面后台模式（适合 Linux 服务器 / SSH / tmux 常驻） |
+| `emcp daemon` | 无界面后台模式（适合服务器 / SSH / tmux 常驻） |
 | `emcp status` | 查看已识别的 AI 工具、本机 MCP 与组网状态 |
 | `emcp list` | 列出当前所有本机 MCP |
 | `emcp --help` | 查看完整帮助 |

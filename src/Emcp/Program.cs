@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using Emcp.Core;
@@ -11,9 +12,56 @@ internal static class Program
     public const string AppTitle = "emcp - A TUI for MCP sharing";
     public const string AppVersion = "1.0.0";
 
+    internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
+    {
+        if (!isLinux)
+            return "emcp 仅支持 Linux。Windows / macOS 请直接使用 EasyTier-With-Extension 桌面端的 MCP 共享插件。";
+
+        try
+        {
+            var names = runningProcessNames?.Invoke() ?? Process.GetProcesses().Select(p =>
+            {
+                try { return p.ProcessName; } catch { return string.Empty; }
+            });
+            foreach (var name in names)
+            {
+                if (name.Contains("EasyTierClient", StringComparison.OrdinalIgnoreCase)
+                    || name.Contains("easytier-with-extension", StringComparison.OrdinalIgnoreCase))
+                {
+                    return "检测到本机正在运行 EasyTier-With-Extension 桌面端。禁止在运行桌面端的设备上使用 emcp，请直接使用桌面端内置的 MCP 共享插件。";
+                }
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
     public static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = Encoding.UTF8;
+
+        if (args.Length > 0)
+        {
+            var pre = args[0].ToLowerInvariant();
+            if (pre is "-h" or "--help" or "help")
+            {
+                PrintHelp();
+                return 0;
+            }
+            if (pre is "-v" or "--version" or "version")
+            {
+                Console.WriteLine($"{AppTitle} (v{AppVersion})");
+                return 0;
+            }
+        }
+
+        if (CheckEnvironment(OperatingSystem.IsLinux()) is { } envError)
+        {
+            Console.Error.WriteLine(envError);
+            return 1;
+        }
 
         // Stdio-to-HTTP MCP 客户端桥（供只支持 stdio 的 AI 应用连接 HTTP MCP）
         if (args.Length >= 2 && args[0] == "--stdio-bridge")
@@ -205,7 +253,7 @@ internal static class Program
     private static void PrintHelp()
     {
         Console.WriteLine($"{AppTitle} (v{AppVersion})");
-        Console.WriteLine("Standalone cross-platform TUI for MCP sharing, interoperable with EasyTier-With-Extension (mcp-share).");
+        Console.WriteLine("Linux-only standalone TUI for MCP sharing, interoperable with EasyTier-With-Extension (mcp-share).");
         Console.WriteLine();
         Console.WriteLine("Usage:");
         Console.WriteLine("  emcp                     Launch interactive TUI");

@@ -253,4 +253,22 @@ public sealed class EmcpTests
         var mountFrame = string.Join("\n", tui.RenderFrame(100, 28).ToPlainLines());
         Assert.Contains("Mount Local:", mountFrame);
     }
+
+    [Fact]
+    public void EnvironmentGuard_RejectsNonLinux_AndEasyTierDesktopHost()
+    {
+        // 非 Linux（Windows / macOS）禁止运行
+        var nonLinux = Emcp.Program.CheckEnvironment(isLinux: false, () => []);
+        Assert.NotNull(nonLinux);
+        Assert.Contains("Linux", nonLinux);
+
+        // Linux 上运行着 EasyTier-With-Extension 桌面端时禁止运行
+        var withDesktop = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "EasyTierClient", "sshd"]);
+        Assert.NotNull(withDesktop);
+        Assert.Contains("EasyTier-With-Extension", withDesktop);
+
+        // 纯净 Linux 终端允许运行
+        var cleanLinux = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "sshd", "claude"]);
+        Assert.Null(cleanLinux);
+    }
 }
