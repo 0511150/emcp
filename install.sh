@@ -2,6 +2,7 @@
 set -eu
 
 REPO="0511150/emcp"
+EASYTIER_REPO="EasyTier/EasyTier"
 
 # 1. Linux only
 OS="$(uname -s)"
@@ -54,8 +55,14 @@ fi
 # 4. Detect architecture
 RAW_ARCH="$(uname -m)"
 case "$RAW_ARCH" in
-  x86_64|amd64) ARCH="x64" ;;
-  aarch64|arm64) ARCH="arm64" ;;
+  x86_64|amd64)
+    ARCH="x64"
+    ET_ARCH="x86_64"
+    ;;
+  aarch64|arm64)
+    ARCH="arm64"
+    ET_ARCH="aarch64"
+    ;;
   *)
     echo "Error: unsupported architecture '$RAW_ARCH' (supported: x86_64, arm64)." >&2
     exit 1
@@ -73,6 +80,53 @@ else
   INSTALL_DIR="${EMCP_INSTALL_DIR:-${HOME}/.local/bin}"
 fi
 mkdir -p "$INSTALL_DIR"
+
+# Helper: download URL to file
+download_file() {
+  _url="$1"
+  _out="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$_url" -o "$_out"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$_out" "$_url"
+  else
+    echo "Error: curl or wget is required to download binaries." >&2
+    return 1
+  fi
+}
+
+# Helper: fetch URL text to stdout
+fetch_text() {
+  _url="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -H "User-Agent: emcp-installer" "$_url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- --header="User-Agent: emcp-installer" "$_url"
+  else
+    echo "Error: curl or wget is required." >&2
+    return 1
+  fi
+}
+
+# Helper: extract zip archive using available tool
+extract_zip() {
+  _zip="$1"
+  _dest="$2"
+  mkdir -p "$_dest"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -oq "$_zip" -d "$_dest"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -e "$_zip" "$_dest"
+  elif command -v bsdtar >/dev/null 2>&1; then
+    bsdtar -xf "$_zip" -C "$_dest"
+  elif command -v busybox >/dev/null 2>&1; then
+    busybox unzip -oq "$_zip" -d "$_dest"
+  else
+    echo "Error: unzip (or python3/bsdtar) is required to extract EasyTier Core." >&2
+    echo "Hint: install unzip (e.g. 'sudo apt-get install -y unzip' on Debian/Ubuntu)." >&2
+    return 1
+  fi
+}
 
 # 6. Stage inside INSTALL_DIR so verification happens before install and mv is atomic
 TMP_DIR=""
@@ -92,26 +146,122 @@ else
   TMP_DIR="${INSTALL_DIR}/.emcp-install.$$"
   mkdir -p "$TMP_DIR"
 fi
-TMP_BIN="${TMP_DIR}/emcp"
 
-URL="https://github.com/${REPO}/releases/latest/download/emcp-linux-${ARCH}"
-
-echo "Downloading emcp (linux-${ARCH})..."
-download_ok=0
-if command -v curl >/dev/null 2>&1; then
-  if curl -fsSL "$URL" -o "$TMP_BIN"; then
-    download_ok=1
-  fi
-elif command -v wget >/dev/null 2>&1; then
-  if wget -qO "$TMP_BIN" "$URL"; then
-    download_ok=1
+# 7. Install EasyTier Core FIRST (only Latest Stable or Latest Beta — no arbitrary version selection)
+ET_CHANNEL="${EMCP_EASYTIER_CHANNEL:-}"
+if [ -z "$ET_CHANNEL" ]; then
+  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+    echo "Select EasyTier Core channel to install (only Latest Stable or Latest Beta):" > /dev/tty
+    echo "  1) Latest Stable (default)" > /dev/tty
+    echo "  2) Latest Beta (supports UDP FEC)" > /dev/tty
+    printf "Choice [1/2, default 1]: " > /dev/tty
+    IFS= read -r choice < /dev/tty || choice=""
+    case "$choice" in
+      ""|1|stable|STABLE) ET_CHANNEL="stable" ;;
+      2|beta|BETA) ET_CHANNEL="beta" ;;
+      *)
+        echo "Error: invalid choice '$choice'. Only Latest Stable (1) or Latest Beta (2) is supported." >&2
+        exit 1
+        ;;
+    esac
+  else
+    ET_CHANNEL="stable"
   fi
 else
-  echo "Error: curl or wget is required to download emcp." >&2
+  case "$ET_CHANNEL" in
+    stable|STABLE) ET_CHANNEL="stable" ;;
+    beta|BETA) ET_CHANNEL="beta" ;;
+    *)
+      echo "Error: EMCP_EASYTIER_CHANNEL must be 'stable' or 'beta' (got: '$ET_CHANNEL'). Arbitrary version selection is not supported." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+echo "Resolving EasyTier Core (${ET_CHANNEL}, linux-${ET_ARCH})..."
+ET_URL=""
+if [ "$ET_CHANNEL" = "stable" ]; then
+  ET_JSON="$(fetch_text "https://api.github.com/repos/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
+  if [ -n "$ET_JSON" ]; then
+    ET_URL="$(printf '%s\n' "$ET_JSON" | grep -oE "https://github\.com/${EASYTIER_REPO}/releases/download/v[^\" ]+/easytier-linux-${ET_ARCH}-v[^\" ]+\.zip" | head -n 1 || true)"
+  fi
+  if [ -z "$ET_URL" ] && command -v curl >/dev/null 2>&1; then
+    LATEST_REDIRECT="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
+    LATEST_TAG="${LATEST_REDIRECT##*/}"
+    case "$LATEST_TAG" in
+      v*) ET_URL="https://github.com/${EASYTIER_REPO}/releases/download/${LATEST_TAG}/easytier-linux-${ET_ARCH}-${LATEST_TAG}.zip" ;;
+    esac
+  fi
+else
+  ET_JSON="$(fetch_text "https://api.github.com/repos/${EASYTIER_REPO}/releases?per_page=20" 2>/dev/null || true)"
+  if [ -n "$ET_JSON" ]; then
+    ET_URL="$(printf '%s\n' "$ET_JSON" | awk -v arch="$ET_ARCH" -v repo="$EASYTIER_REPO" '
+      /"tag_name"[[:space:]]*:/ {
+        tag=$0
+        sub(/^.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", tag)
+        sub(/".*$/, "", tag)
+        pre=0
+      }
+      /"prerelease"[[:space:]]*:[[:space:]]*true/ { pre=1 }
+      /"browser_download_url"[[:space:]]*:/ {
+        if (pre == 1 && tag ~ /^v[0-9]/) {
+          url=$0
+          sub(/^.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", url)
+          sub(/".*$/, "", url)
+          if (index(url, "easytier-linux-" arch "-") > 0 && url ~ /\.zip$/) {
+            print url
+            exit
+          }
+        }
+      }
+    ' || true)"
+  fi
+fi
+
+if [ -z "$ET_URL" ]; then
+  echo "Error: failed to resolve EasyTier Core (${ET_CHANNEL}) download URL for linux-${ET_ARCH}." >&2
+  echo "Check network connectivity and ensure CA certificates (ca-certificates) are installed." >&2
   exit 1
 fi
 
-if [ "$download_ok" -ne 1 ] || [ ! -s "$TMP_BIN" ]; then
+ET_ZIP="${TMP_DIR}/easytier.zip"
+ET_STAGE="${TMP_DIR}/easytier"
+echo "Downloading EasyTier Core from ${ET_URL}..."
+if ! download_file "$ET_URL" "$ET_ZIP" || [ ! -s "$ET_ZIP" ]; then
+  echo "Error: failed to download EasyTier Core from ${ET_URL}." >&2
+  echo "Check network connectivity and ensure CA certificates (ca-certificates) are installed." >&2
+  exit 1
+fi
+
+extract_zip "$ET_ZIP" "$ET_STAGE"
+ET_CORE_BIN="$(find "$ET_STAGE" -type f -name 'easytier-core' | head -n 1 || true)"
+ET_CLI_BIN="$(find "$ET_STAGE" -type f -name 'easytier-cli' | head -n 1 || true)"
+
+if [ -z "$ET_CORE_BIN" ] || [ ! -s "$ET_CORE_BIN" ]; then
+  echo "Error: easytier-core was not found in the downloaded archive." >&2
+  exit 1
+fi
+
+chmod +x "$ET_CORE_BIN"
+if ! ET_VER="$("$ET_CORE_BIN" --version 2>&1)"; then
+  echo "Error: downloaded easytier-core failed startup check:" >&2
+  echo "$ET_VER" >&2
+  exit 1
+fi
+
+mv -f "$ET_CORE_BIN" "${INSTALL_DIR}/easytier-core"
+if [ -n "$ET_CLI_BIN" ] && [ -s "$ET_CLI_BIN" ]; then
+  chmod +x "$ET_CLI_BIN"
+  mv -f "$ET_CLI_BIN" "${INSTALL_DIR}/easytier-cli"
+fi
+echo "Installed EasyTier Core (${ET_CHANNEL}) -> ${INSTALL_DIR}/easytier-core (${ET_VER})"
+
+# 8. Download and verify emcp
+TMP_BIN="${TMP_DIR}/emcp"
+URL="https://github.com/${REPO}/releases/latest/download/emcp-linux-${ARCH}"
+
+echo "Downloading emcp (linux-${ARCH})..."
+if ! download_file "$URL" "$TMP_BIN" || [ ! -s "$TMP_BIN" ]; then
   echo "Error: failed to download emcp from ${URL}." >&2
   echo "Check network connectivity and ensure CA certificates (ca-certificates) are installed." >&2
   exit 1
@@ -119,7 +269,7 @@ fi
 
 chmod +x "$TMP_BIN"
 
-# 7. Verify staged binary starts cleanly BEFORE moving it into place
+# 9. Verify staged emcp binary starts cleanly BEFORE moving it into place
 if [ -n "${DOTNET_BUNDLE_EXTRACT_BASE_DIR:-}" ]; then
   EXTRACT_DIR="$DOTNET_BUNDLE_EXTRACT_BASE_DIR"
 else
@@ -144,7 +294,7 @@ if ! VER_OUT="$(DOTNET_BUNDLE_EXTRACT_BASE_DIR="$EXTRACT_DIR" "$TMP_BIN" --versi
   exit 1
 fi
 
-# 8. Atomically install verified binary
+# 10. Atomically install verified emcp binary
 mv -f "$TMP_BIN" "${INSTALL_DIR}/emcp"
 
 echo "Installed emcp -> ${INSTALL_DIR}/emcp"

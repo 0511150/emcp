@@ -295,12 +295,50 @@ public sealed class EmcpTests
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
-        // Open Connect EasyTier Network modal and verify unselected Peer Node URL has visible [ ... ] input box boundaries
+        // Open Connect EasyTier Network modal and verify Peer Node URL is EMPTY by default (placeholder only), plus Proxy Protocol & FEC
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Peer Node URL:", connectFrame);
-        Assert.Contains("[ tcp://public.easytier.top:11010", connectFrame);
+        Assert.Contains("[ e.g. tcp://public.easytier.top:11010", connectFrame);
+        Assert.Contains("TCP Proxy Protocol:", connectFrame);
+        Assert.Contains("[ < Default (Native) >", connectFrame);
+        Assert.Contains("FEC (UDP Error Correction):", connectFrame);
+        Assert.Contains("[ < Off >", connectFrame);
+
+        // Move down to Peer Node URL (index 2) and type a custom peer URL directly (must NOT append to a prefilled default)
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Secret
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Node URL
+        foreach (var ch in "tcp://1.2.3.4:11010")
+            await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
+
+        // Navigate down to TCP Proxy Protocol (index 4) and toggle to KCP -> QUIC, then down to FEC (index 5) and toggle On
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Static IPv4
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // TCP Proxy Protocol
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // KCP
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // QUIC
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // FEC
+        await tui.HandleKeyAsync(new ConsoleKeyInfo(' ', ConsoleKey.Spacebar, false, false, false)); // On
+        var toggledFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("[ < QUIC >", toggledFrame);
+        Assert.Contains("[ < On (EasyTier 2.7.1+) >", toggledFrame);
+        // Peer Node URL must contain only the typed URL (not prefixed with public.easytier.top)
+        Assert.Contains("[ tcp://1.2.3.4:11010", toggledFrame);
+        Assert.DoesNotContain("public.easytier.top:11010tcp://", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
+
+        // System tab must include Uninstall emcp... entry and open safe confirmation modal defaulting to Cancel
+        tui.CurrentTab = TuiTab.System;
+        var sysWithUninstall = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Uninstall emcp...", sysWithUninstall);
+        for (int s = 0; s < 6; s++)
+            await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        var uninstallModal = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Existing EasyTier services will NOT be affected", uninstallModal);
+        Assert.Contains("Cancel (keep emcp)", uninstallModal);
+        Assert.Contains("Uninstall emcp binary only (keep user config & data)", uninstallModal);
+        // Pressing Enter immediately hits default "Cancel" and closes modal safely
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
 
         // Chinese rendering
         EmcpLang.SetLanguage("zh");
@@ -361,11 +399,52 @@ public sealed class EmcpTests
         Assert.Contains("trap 'cleanup; exit 130' INT", content);
         Assert.Contains("trap 'cleanup; exit 143' TERM", content);
 
-        // Ensure verification runs BEFORE atomic mv into ${INSTALL_DIR}/emcp
+        // Ensure EasyTier Core is installed BEFORE emcp and only supports stable/beta channels
+        int etInstallIdx = content.IndexOf("mv -f \"$ET_CORE_BIN\" \"${INSTALL_DIR}/easytier-core\"", StringComparison.Ordinal);
         int verifyIdx = content.IndexOf("\"$TMP_BIN\" --version", StringComparison.Ordinal);
         int moveIdx = content.IndexOf("mv -f \"$TMP_BIN\" \"${INSTALL_DIR}/emcp\"", StringComparison.Ordinal);
-        Assert.True(verifyIdx > 0, "Expected pre-install --version check on staged binary");
+        Assert.True(etInstallIdx > 0, "Expected install.sh to install easytier-core");
+        Assert.True(verifyIdx > etInstallIdx, "Expected EasyTier Core to be installed before emcp");
         Assert.True(moveIdx > verifyIdx, "Expected atomic mv to happen only after --version succeeds");
+        Assert.Contains("EMCP_EASYTIER_CHANNEL", content);
+        Assert.Contains("Latest Stable", content);
+        Assert.Contains("Latest Beta", content);
+    }
+
+    [Fact]
+    public void EmcpUninstaller_SeparatesBinaryAndUserData_AndNeverTouchesEasyTier()
+    {
+        using var tmp = new TempDir("emcp-uninstall");
+        var binDir = Path.Combine(tmp.Path, "bin");
+        var dataDir = Path.Combine(tmp.Path, ".emcp");
+        var etConfig = Path.Combine(tmp.Path, "easytier.toml");
+        Directory.CreateDirectory(binDir);
+        Directory.CreateDirectory(dataDir);
+
+        var emcpBin = Path.Combine(binDir, "emcp");
+        var etCoreBin = Path.Combine(binDir, "easytier-core");
+        var settingsFile = Path.Combine(dataDir, "settings.json");
+        File.WriteAllText(emcpBin, "fake-emcp");
+        File.WriteAllText(etCoreBin, "fake-easytier-core");
+        File.WriteAllText(settingsFile, "{}");
+        File.WriteAllText(etConfig, "[flags]");
+
+        // 1. Default uninstall (purgeData: false) -> removes binary only, keeps ~/.emcp & EasyTier
+        var resKeep = EmcpUninstaller.Uninstall(emcpBin, dataDir, purgeData: false);
+        Assert.True(resKeep.Ok, resKeep.Message);
+        Assert.False(File.Exists(emcpBin));
+        Assert.True(File.Exists(settingsFile));
+        Assert.True(File.Exists(etCoreBin));
+        Assert.True(File.Exists(etConfig));
+
+        // 2. Purge uninstall (purgeData: true) -> removes binary + ~/.emcp, still never touches EasyTier
+        File.WriteAllText(emcpBin, "fake-emcp");
+        var resPurge = EmcpUninstaller.Uninstall(emcpBin, dataDir, purgeData: true);
+        Assert.True(resPurge.Ok, resPurge.Message);
+        Assert.False(File.Exists(emcpBin));
+        Assert.False(Directory.Exists(dataDir));
+        Assert.True(File.Exists(etCoreBin));
+        Assert.True(File.Exists(etConfig));
     }
 
     [Fact]
@@ -384,5 +463,82 @@ public sealed class EmcpTests
         // 纯净 Linux 终端允许运行
         var cleanLinux = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "sshd", "claude"]);
         Assert.Null(cleanLinux);
+    }
+
+    [Fact]
+    public void EasyTierArgs_MapProxyProtocolAndFec_IndependentlyFromPeerUrl()
+    {
+        // 1. Default + FEC off -> no proxy flags, no FEC flags, Peer URL preserved as-is
+        var defArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "tcp://public.easytier.top:11010",
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolDefault,
+            Fec = false
+        });
+        Assert.Contains("tcp://public.easytier.top:11010", defArgs);
+        Assert.DoesNotContain("--enable-kcp-proxy", defArgs);
+        Assert.DoesNotContain("--enable-quic-proxy", defArgs);
+        Assert.DoesNotContain("--enable-udp-fec", defArgs);
+        Assert.DoesNotContain("--enable-udp-fec-kcp", defArgs);
+        Assert.DoesNotContain("--enable-udp-fec-quic", defArgs);
+
+        // 2. QUIC + FEC on -> --enable-quic-proxy + --enable-udp-fec + --enable-udp-fec-quic (Peer URL still tcp://)
+        var quicFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "tcp://public.easytier.top:11010",
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolQuic,
+            Fec = true
+        });
+        Assert.Contains("tcp://public.easytier.top:11010", quicFecArgs);
+        Assert.Contains("--enable-quic-proxy", quicFecArgs);
+        Assert.DoesNotContain("--enable-kcp-proxy", quicFecArgs);
+        Assert.Contains("--enable-udp-fec", quicFecArgs);
+        Assert.Contains("--enable-udp-fec-quic", quicFecArgs);
+        Assert.DoesNotContain("--enable-udp-fec-kcp", quicFecArgs);
+
+        // 3. KCP + FEC on -> --enable-kcp-proxy + --enable-udp-fec + --enable-udp-fec-kcp
+        var kcpFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "wss://peer.example.com:11012",
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolKcp,
+            Fec = true
+        });
+        Assert.Contains("wss://peer.example.com:11012", kcpFecArgs);
+        Assert.Contains("--enable-kcp-proxy", kcpFecArgs);
+        Assert.Contains("--enable-udp-fec", kcpFecArgs);
+        Assert.Contains("--enable-udp-fec-kcp", kcpFecArgs);
+        Assert.DoesNotContain("--enable-udp-fec-quic", kcpFecArgs);
+
+        // 4. Default + FEC on -> only --enable-udp-fec
+        var defFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "udp://1.2.3.4:11010",
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolDefault,
+            Fec = true
+        });
+        Assert.Contains("--enable-udp-fec", defFecArgs);
+        Assert.DoesNotContain("--enable-udp-fec-kcp", defFecArgs);
+        Assert.DoesNotContain("--enable-udp-fec-quic", defFecArgs);
+
+        // 5. Fallback for older easytier-core (< 2.7.1): includeFec: false strips all FEC flags while keeping QUIC proxy
+        var legacyFallback = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "tcp://public.easytier.top:11010",
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolQuic,
+            Fec = true
+        }, includeFec: false);
+        Assert.Contains("--enable-quic-proxy", legacyFallback);
+        Assert.DoesNotContain("--enable-udp-fec", legacyFallback);
+        Assert.DoesNotContain("--enable-udp-fec-quic", legacyFallback);
     }
 }

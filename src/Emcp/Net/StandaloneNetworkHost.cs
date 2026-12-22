@@ -17,16 +17,38 @@ namespace Emcp.Net;
 /// <summary>用户通过 emcp 配置的独立 EasyTier 组网参数。</summary>
 public sealed class EmcpNetworkConfig
 {
+    public const string ProtocolDefault = "default";
+    public const string ProtocolKcp = "kcp";
+    public const string ProtocolQuic = "quic";
+
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Secret { get; set; } = string.Empty;
-    public string PeerUrl { get; set; } = "tcp://public.easytier.top:11010";
+    public string PeerUrl { get; set; } = string.Empty;
     /// <summary>留空时使用 EasyTier DHCP（-d）。</summary>
     public string? StaticIpv4 { get; set; }
+    /// <summary>
+    /// 虚拟网内 TCP 代理协议（与 Peer URL 协议独立）：
+    /// <c>default</c>（不启用代理，原生透传）、<c>kcp</c>（<c>--enable-kcp-proxy</c>）、<c>quic</c>（<c>--enable-quic-proxy</c>）。
+    /// </summary>
+    public string ProxyProtocol { get; set; } = ProtocolDefault;
+    /// <summary>
+    /// UDP 前向纠错（FEC，需 EasyTier 2.7.1+）：开启时启用 <c>--enable-udp-fec</c>，
+    /// 并按 <see cref="ProxyProtocol"/> 自动附加 <c>--enable-udp-fec-kcp</c> 或 <c>--enable-udp-fec-quic</c>。
+    /// </summary>
+    public bool Fec { get; set; }
     /// <summary>完全信任该网络（与 EasyTier-With-Extension 保持一致的安全模型）。</summary>
     public bool Trusted { get; set; } = true;
     /// <summary>启动 emcp 时自动连接。</summary>
     public bool AutoStart { get; set; }
+
+    public static string NormalizeProxyProtocol(string? value) =>
+        value?.Trim().ToLowerInvariant() switch
+        {
+            ProtocolKcp => ProtocolKcp,
+            ProtocolQuic => ProtocolQuic,
+            _ => ProtocolDefault
+        };
 }
 
 /// <summary>
@@ -200,20 +222,8 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
 
     // ---------------- 独立启动 / 停止 easytier-core ----------------
 
-    public Task<(bool Ok, string Message)> StartManagedNetworkAsync(EmcpNetworkConfig config, CancellationToken ct = default)
+    public static List<string> BuildEasyTierArgs(EmcpNetworkConfig config, bool includeFec = true)
     {
-        var corePath = EasyTierCorePath;
-        if (string.IsNullOrEmpty(corePath))
-        {
-            return Task.FromResult((false, "easytier-core not found (install it to PATH or ~/.emcp/bin/)"));
-        }
-
-        var id = string.IsNullOrWhiteSpace(config.Id) ? $"emcp-{config.Name}" : config.Id;
-        if (_managedCores.ContainsKey(id))
-        {
-            return Task.FromResult((true, $"Network '{config.Name}' is already running"));
-        }
-
         var args = new List<string>
         {
             "--network-name", config.Name,
@@ -237,31 +247,110 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             args.Add("-d");
         }
 
+        var proto = EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol);
+        if (proto == EmcpNetworkConfig.ProtocolKcp)
+            args.Add("--enable-kcp-proxy");
+        else if (proto == EmcpNetworkConfig.ProtocolQuic)
+            args.Add("--enable-quic-proxy");
+
+        if (includeFec && config.Fec)
+        {
+            args.Add("--enable-udp-fec");
+            if (proto == EmcpNetworkConfig.ProtocolKcp)
+                args.Add("--enable-udp-fec-kcp");
+            else if (proto == EmcpNetworkConfig.ProtocolQuic)
+                args.Add("--enable-udp-fec-quic");
+        }
+
+        return args;
+    }
+
+    public async Task<(bool Ok, string Message)> StartManagedNetworkAsync(EmcpNetworkConfig config, CancellationToken ct = default)
+    {
+        var corePath = EasyTierCorePath;
+        if (string.IsNullOrEmpty(corePath))
+        {
+            return (false, "easytier-core not found (install it to PATH or ~/.emcp/bin/)");
+        }
+
+        var id = string.IsNullOrWhiteSpace(config.Id) ? $"emcp-{config.Name}" : config.Id;
+        if (_managedCores.ContainsKey(id))
+        {
+            return (true, $"Network '{config.Name}' is already running");
+        }
+
+        bool fecDowngraded = false;
+        var args = BuildEasyTierArgs(config, includeFec: true);
         try
         {
-            var psi = new ProcessStartInfo
-            {
-                FileName = corePath,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            };
-            foreach (var a in args) psi.ArgumentList.Add(a);
+            var proc = SpawnCore(corePath, args);
+            if (proc is null) return (false, "Failed to start easytier-core process");
 
-            var proc = Process.Start(psi);
-            if (proc is null) return Task.FromResult((false, "Failed to start easytier-core process"));
+            if (config.Fec)
+            {
+                // Detect older easytier-core (< 2.7.1) that rejects --enable-udp-fec* immediately
+                var earlyErr = await ProbeEarlyUnsupportedFecAsync(proc, ct).ConfigureAwait(false);
+                if (earlyErr is not null)
+                {
+                    try { proc.Dispose(); } catch { }
+                    fecDowngraded = true;
+                    _log($"[easytier:{config.Name}] Core rejected UDP FEC flags ({earlyErr}); retrying without FEC (requires EasyTier 2.7.1+)");
+                    proc = SpawnCore(corePath, BuildEasyTierArgs(config, includeFec: false));
+                    if (proc is null) return (false, "Failed to start easytier-core process");
+                }
+            }
 
             var managed = new ManagedCoreProcess(id, config, proc);
             _managedCores[id] = managed;
             _ = Task.Run(() => DrainOutputAsync(managed));
-            _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id})");
+            _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)}, fec={(config.Fec && !fecDowngraded ? "on" : "off")})");
             RefreshSnapshot();
-            return Task.FromResult((true, $"Started easytier-core (PID {proc.Id}), waiting for virtual IP..."));
+            return fecDowngraded
+                ? (true, $"Started easytier-core (PID {proc.Id}) without FEC (core < 2.7.1)")
+                : (true, $"Started easytier-core (PID {proc.Id}), waiting for virtual IP...");
         }
         catch (Exception ex)
         {
-            return Task.FromResult((false, $"Failed to start easytier-core: {ex.Message}"));
+            return (false, $"Failed to start easytier-core: {ex.Message}");
+        }
+    }
+
+    private static Process? SpawnCore(string corePath, List<string> args)
+    {
+        var psi = new ProcessStartInfo
+        {
+            FileName = corePath,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var a in args) psi.ArgumentList.Add(a);
+        return Process.Start(psi);
+    }
+
+    private static async Task<string?> ProbeEarlyUnsupportedFecAsync(Process proc, CancellationToken ct)
+    {
+        try
+        {
+            using var probeCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            probeCts.CancelAfter(450);
+            try { await proc.WaitForExitAsync(probeCts.Token).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return null; }
+
+            if (!proc.HasExited || proc.ExitCode == 0) return null;
+            var err = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
+            if (err.Contains("enable-udp-fec", StringComparison.OrdinalIgnoreCase)
+                || err.Contains("unexpected argument", StringComparison.OrdinalIgnoreCase)
+                || err.Contains("unrecognized", StringComparison.OrdinalIgnoreCase))
+            {
+                return err.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "unsupported flag";
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
         }
     }
 
@@ -465,6 +554,8 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var candidates = new[]
         {
+            Path.Combine(home, ".local", "bin", exeName),
+            Path.Combine("/usr/local/bin", exeName),
             Path.Combine(home, ".emcp", "bin", exeName),
             Path.Combine(AppContext.BaseDirectory, exeName),
             Path.Combine(AppContext.BaseDirectory, "core", exeName),

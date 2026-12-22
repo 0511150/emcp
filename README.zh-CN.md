@@ -32,7 +32,7 @@
 
 ## 一行安装（Linux）
 
-无需安装任何依赖，直接下载单文件可执行程序：
+无需安装任何依赖，脚本会先安装 **EasyTier Core**（仅提供最新正式版或最新 Beta 版），再安装单文件 **emcp**：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
@@ -49,6 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
 | `emcp` | 打开交互式终端界面（自动识别中英文，也可用 `--lang zh` / `--lang en` 指定） |
 | `emcp daemon` | 无界面后台模式（适合服务器、SSH 或 tmux 常驻） |
 | `emcp update` | 检查并自动更新到最新版本 |
+| `emcp uninstall` | 卸载 emcp（默认保留用户数据，加 `--purge` 一并清理 `~/.emcp`，不影响现有 EasyTier 服务） |
 | `emcp status` | 查看已识别的 AI 工具、本机 MCP 与组网状态 |
 | `emcp list` | 列出当前所有本机 MCP |
 | `emcp --help` | 查看完整帮助 |

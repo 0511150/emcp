@@ -41,8 +41,14 @@ public sealed class EmcpTui
     private List<string> _inspectLines = [];
     private int _inspectScroll;
 
-    private List<(string Label, string Value, string Placeholder)> _formFields = [];
+    private List<FormField> _formFields = [];
     private int _formFieldIndex;
+
+    private sealed record FormField(
+        string Label,
+        string Value,
+        string Placeholder,
+        IReadOnlyList<(string Value, string Label)>? Options = null);
 
     private enum ModalKind
     {
@@ -50,6 +56,7 @@ public sealed class EmcpTui
         McpActions,
         AddMcp,
         ConnectNetwork,
+        ConfirmUninstall,
         Inspect
     }
 
@@ -326,6 +333,9 @@ public sealed class EmcpTui
                     EmcpLang.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
                     SetStatus(T("Switched language to English", "已切换为简体中文"));
                     break;
+                case "uninstall":
+                    OpenUninstallModal();
+                    break;
             }
         }
     }
@@ -363,7 +373,8 @@ public sealed class EmcpTui
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
-            new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）"))
+            new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）")),
+            new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."))
         ];
     }
 
@@ -411,8 +422,8 @@ public sealed class EmcpTui
         _modalTitle = T("Add Local MCP Server", "添加本机 MCP 服务");
         _formFields =
         [
-            (T("Name", "名称"), "", T("e.g. my-mcp", "例如 my-mcp")),
-            (T("URL or Command", "地址或命令"), "", T("http://127.0.0.1:8080/mcp  or  npx -y ...", "http://127.0.0.1:8080/mcp 或 npx -y ..."))
+            new(T("Name", "名称"), "", T("e.g. my-mcp", "例如 my-mcp")),
+            new(T("URL or Command", "地址或命令"), "", T("http://127.0.0.1:8080/mcp  or  npx -y ...", "http://127.0.0.1:8080/mcp 或 npx -y ..."))
         ];
         _formFieldIndex = 0;
         _modal = ModalKind.AddMcp;
@@ -423,14 +434,45 @@ public sealed class EmcpTui
         _modalTitle = T("Connect EasyTier Network", "连接 EasyTier 组网");
         _formFields =
         [
-            (T("Network Name", "网络名称"), "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
-            (T("Network Secret", "网络密钥"), "", T("shared secret", "共享密钥")),
-            (T("Peer Node URL", "公共节点地址"), "tcp://public.easytier.top:11010", "tcp://..."),
-            (T("Static IPv4 (optional)", "静态 IPv4（可选）"), "", T("leave blank for DHCP", "留空自动分配"))
+            new(T("Network Name", "网络名称"), "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
+            new(T("Network Secret", "网络密钥"), "", T("shared secret", "共享密钥")),
+            new(T("Peer Node URL", "Peer 节点地址"), "", T("e.g. tcp://public.easytier.top:11010", "例如 tcp://public.easytier.top:11010")),
+            new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), "", T("leave blank for DHCP", "留空自动分配")),
+            new(
+                T("TCP Proxy Protocol", "代理协议"),
+                EmcpNetworkConfig.ProtocolDefault,
+                "",
+                [
+                    (EmcpNetworkConfig.ProtocolDefault, T("Default (Native)", "默认（原生）")),
+                    (EmcpNetworkConfig.ProtocolKcp, "KCP"),
+                    (EmcpNetworkConfig.ProtocolQuic, "QUIC")
+                ]),
+            new(
+                T("FEC (UDP Error Correction)", "前向纠错（FEC）"),
+                "off",
+                "",
+                [
+                    ("off", T("Off", "关闭")),
+                    ("on", T("On (EasyTier 2.7.1+)", "开启（需 EasyTier 2.7.1+）"))
+                ])
         ];
         _formFieldIndex = 0;
         _modal = ModalKind.ConnectNetwork;
     }
+
+    private void OpenUninstallModal()
+    {
+        _modalTitle = T("Uninstall emcp", "卸载 emcp");
+        _modalSelection = 0; // Default to Cancel so accidental Enter never uninstalls
+        _modal = ModalKind.ConfirmUninstall;
+    }
+
+    private List<(string Id, string Label)> BuildUninstallChoices() =>
+    [
+        ("cancel", T("Cancel (keep emcp)", "取消（保留 emcp）")),
+        ("bin_only", T("Uninstall emcp binary only (keep user config & data)", "仅卸载 emcp 程序（保留用户配置与数据）")),
+        ("purge", T("Uninstall emcp and remove user data (~/.emcp)", "卸载 emcp 并删除用户数据（~/.emcp）"))
+    ];
 
     private void OpenInspectModal()
     {
@@ -568,6 +610,32 @@ public sealed class EmcpTui
                 }
                 return;
 
+            case ModalKind.ConfirmUninstall:
+                var uChoices = BuildUninstallChoices();
+                if (key.Key == ConsoleKey.UpArrow) _modalSelection = Math.Max(0, _modalSelection - 1);
+                else if (key.Key == ConsoleKey.DownArrow) _modalSelection = Math.Min(uChoices.Count - 1, _modalSelection + 1);
+                else if (key.Key == ConsoleKey.Enter && _modalSelection < uChoices.Count)
+                {
+                    var choice = uChoices[_modalSelection].Id;
+                    if (choice == "cancel")
+                    {
+                        _modal = ModalKind.None;
+                        SetStatus(T("Uninstall cancelled", "已取消卸载"));
+                    }
+                    else
+                    {
+                        bool purge = choice == "purge";
+                        var res = EmcpUninstaller.Uninstall(
+                            EmcpUninstaller.ResolveExecutablePath(),
+                            _engine.DataDirectory,
+                            purge);
+                        _modal = ModalKind.None;
+                        SetStatus(res.Message, !res.Ok);
+                        if (res.Ok) _running = false;
+                    }
+                }
+                return;
+
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
                 await HandleFormModalKeyAsync(key, ct).ConfigureAwait(false);
@@ -577,6 +645,7 @@ public sealed class EmcpTui
 
     private async Task HandleFormModalKeyAsync(ConsoleKeyInfo key, CancellationToken ct)
     {
+        var cur = _formFields[_formFieldIndex];
         switch (key.Key)
         {
             case ConsoleKey.Tab:
@@ -586,9 +655,31 @@ public sealed class EmcpTui
             case ConsoleKey.UpArrow:
                 _formFieldIndex = (_formFieldIndex - 1 + _formFields.Count) % _formFields.Count;
                 return;
+            case ConsoleKey.LeftArrow:
+                if (cur.Options is { Count: > 0 } optsLeft)
+                {
+                    int idx = FindOptionIndex(optsLeft, cur.Value);
+                    int next = (idx - 1 + optsLeft.Count) % optsLeft.Count;
+                    _formFields[_formFieldIndex] = cur with { Value = optsLeft[next].Value };
+                }
+                return;
+            case ConsoleKey.RightArrow:
+                if (cur.Options is { Count: > 0 } optsRight)
+                {
+                    int idx = FindOptionIndex(optsRight, cur.Value);
+                    int next = (idx + 1) % optsRight.Count;
+                    _formFields[_formFieldIndex] = cur with { Value = optsRight[next].Value };
+                }
+                return;
+            case ConsoleKey.Spacebar when cur.Options is { Count: > 0 }:
+                {
+                    int idx = FindOptionIndex(cur.Options, cur.Value);
+                    int next = (idx + 1) % cur.Options.Count;
+                    _formFields[_formFieldIndex] = cur with { Value = cur.Options[next].Value };
+                    return;
+                }
             case ConsoleKey.Backspace:
-                var cur = _formFields[_formFieldIndex];
-                if (cur.Value.Length > 0)
+                if (cur.Options is null && cur.Value.Length > 0)
                     _formFields[_formFieldIndex] = cur with { Value = cur.Value[..^1] };
                 return;
             case ConsoleKey.Enter:
@@ -600,13 +691,22 @@ public sealed class EmcpTui
                 await SubmitFormModalAsync(ct).ConfigureAwait(false);
                 return;
             default:
-                if (!char.IsControl(key.KeyChar))
+                if (cur.Options is null && !char.IsControl(key.KeyChar))
                 {
-                    var f = _formFields[_formFieldIndex];
-                    _formFields[_formFieldIndex] = f with { Value = f.Value + key.KeyChar };
+                    _formFields[_formFieldIndex] = cur with { Value = cur.Value + key.KeyChar };
                 }
                 return;
         }
+    }
+
+    private static int FindOptionIndex(IReadOnlyList<(string Value, string Label)> options, string value)
+    {
+        for (int i = 0; i < options.Count; i++)
+        {
+            if (string.Equals(options[i].Value, value, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return 0;
     }
 
     private async Task SubmitFormModalAsync(CancellationToken ct)
@@ -635,6 +735,8 @@ public sealed class EmcpTui
                 Secret = _formFields[1].Value.Trim(),
                 PeerUrl = _formFields[2].Value.Trim(),
                 StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[3].Value) ? null : _formFields[3].Value.Trim(),
+                ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[4].Value),
+                Fec = string.Equals(_formFields[5].Value, "on", StringComparison.OrdinalIgnoreCase),
                 Trusted = true
             };
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);
@@ -1088,8 +1190,11 @@ public sealed class EmcpTui
 
     private void DrawModal(ScreenBuffer buf)
     {
-        int mw = Math.Min(buf.Width - 4, 68);
-        int mh = Math.Min(buf.Height - 4, 18);
+        int mw = Math.Min(buf.Width - 4, 72);
+        int desiredH = _modal is ModalKind.AddMcp or ModalKind.ConnectNetwork
+            ? Math.Max(14, _formFields.Count * 2 + 5)
+            : 18;
+        int mh = Math.Min(buf.Height - 2, desiredH);
         int mx = (buf.Width - mw) / 2;
         int my = (buf.Height - mh) / 2;
 
@@ -1115,6 +1220,22 @@ public sealed class EmcpTui
                 }
                 break;
 
+            case ModalKind.ConfirmUninstall:
+                var binPath = EmcpUninstaller.ResolveExecutablePath() ?? T("(source run — no installed binary)", "（源码运行模式，无独立可执行文件）");
+                buf.WriteText(mx + 2, my + 1, T("Program binary : ", "程序文件：") + binPath, CellStyle.ModalBg, innerW);
+                buf.WriteText(mx + 2, my + 2, T("User data      : ", "用户数据：") + _engine.DataDirectory, CellStyle.ModalBg, innerW);
+                buf.WriteText(mx + 2, my + 3, T("EasyTier       : Existing EasyTier services will NOT be affected.", "EasyTier 服务：现有 EasyTier 服务与核心不会受影响。"), CellStyle.Green, innerW);
+                buf.WriteText(mx + 2, my + 5, T("↑↓ Select   Enter Confirm   Esc Cancel", "↑↓ 选择   回车 确认   Esc 取消"), CellStyle.Dim, innerW);
+                var choices = BuildUninstallChoices();
+                for (int i = 0; i < choices.Count && my + 7 + i < my + mh - 1; i++)
+                {
+                    bool sel = i == _modalSelection;
+                    if (sel) buf.FillRect(mx + 1, my + 7 + i, mw - 2, 1, CellStyle.ModalSelected);
+                    var style = sel ? CellStyle.ModalSelected : choices[i].Id == "purge" ? CellStyle.BoldRed : CellStyle.ModalBg;
+                    buf.WriteText(mx + 2, my + 7 + i, $" {(sel ? "▸" : " ")} {choices[i].Label}", style, innerW);
+                }
+                break;
+
             case ModalKind.Inspect:
                 for (int i = 0; i < mh - 2 && _inspectScroll + i < _inspectLines.Count; i++)
                     buf.WriteText(mx + 2, my + 1 + i, _inspectLines[_inspectScroll + i], CellStyle.ModalBg, innerW);
@@ -1122,7 +1243,11 @@ public sealed class EmcpTui
 
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
-                buf.WriteText(mx + 2, my + 1, T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   回车 提交   Esc 取消"), CellStyle.Dim, innerW);
+                bool hasOptions = _formFields.Any(f => f.Options is { Count: > 0 });
+                var hint = hasOptions
+                    ? T("↑↓ Next   ←→/Space Toggle   Enter Submit   Esc Cancel", "↑↓ 切换字段   ←→/空格 切换选项   回车 提交   Esc 取消")
+                    : T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   回车 提交   Esc 取消");
+                buf.WriteText(mx + 2, my + 1, hint, CellStyle.Dim, innerW);
                 for (int i = 0; i < _formFields.Count; i++)
                 {
                     int fy = my + 3 + i * 2;
@@ -1135,15 +1260,24 @@ public sealed class EmcpTui
                     var boxStyle = active ? CellStyle.ModalSelected : CellStyle.ModalInput;
                     var textStyle = active
                         ? CellStyle.ModalSelected
-                        : string.IsNullOrEmpty(f.Value) ? CellStyle.ModalInputPlaceholder : CellStyle.ModalInput;
+                        : f.Options is null && string.IsNullOrEmpty(f.Value) ? CellStyle.ModalInputPlaceholder : CellStyle.ModalInput;
                     buf.FillRect(mx + 2, fy + 1, innerW, 1, boxStyle);
                     buf.WriteText(mx + 2, fy + 1, "[", boxStyle, 1);
                     if (innerW >= 2)
                         buf.WriteText(mx + 2 + innerW - 1, fy + 1, "]", boxStyle, 1);
 
-                    var display = string.IsNullOrEmpty(f.Value)
-                        ? (active ? "▏" + f.Placeholder : f.Placeholder)
-                        : (active ? f.Value + "▏" : f.Value);
+                    string display;
+                    if (f.Options is { Count: > 0 } opts)
+                    {
+                        var optLabel = opts[FindOptionIndex(opts, f.Value)].Label;
+                        display = $"< {optLabel} >";
+                    }
+                    else
+                    {
+                        display = string.IsNullOrEmpty(f.Value)
+                            ? (active ? "▏" + f.Placeholder : f.Placeholder)
+                            : (active ? f.Value + "▏" : f.Value);
+                    }
                     int contentW = Math.Max(1, innerW - 4);
                     buf.WriteText(mx + 4, fy + 1, display, textStyle, contentW);
                 }

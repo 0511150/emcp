@@ -32,7 +32,7 @@ It also **interoperates with the MCP Share plugin in EasyTier-With-Extension** �
 
 ## Install (Linux)
 
-Single-file binary, no runtime or build tools required:
+Single-file binary, no runtime or build tools required (automatically installs **EasyTier Core** — Latest Stable or Latest Beta — followed by **emcp**):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/0511150/emcp/main/install.sh | sh
@@ -53,6 +53,7 @@ emcp
 | `emcp` | Open the interactive TUI (auto-detects EN / ZH; use `--lang en` or `--lang zh` to override) |
 | `emcp daemon` | Run in headless background mode (for servers / SSH / tmux) |
 | `emcp update` | Check and install the latest release |
+| `emcp uninstall` | Uninstall emcp (keeps user data by default; add `--purge` to remove `~/.emcp`; never touches EasyTier) |
 | `emcp status` | Show detected AI tools, local MCPs, and network status |
 | `emcp list` | List all local MCP servers |
 | `emcp --help` | Show full usage help |

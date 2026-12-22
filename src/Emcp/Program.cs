@@ -10,7 +10,7 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.4";
+    public const string AppVersion = "1.0.5";
 
     internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
     {
@@ -128,6 +128,13 @@ internal static class Program
             if (cmd == "update")
             {
                 return await RunUpdateAsync().ConfigureAwait(false);
+            }
+            if (cmd == "uninstall")
+            {
+                bool purge = args.Contains("--purge", StringComparer.OrdinalIgnoreCase);
+                bool yes = args.Contains("--yes", StringComparer.OrdinalIgnoreCase)
+                    || args.Contains("-y", StringComparer.OrdinalIgnoreCase);
+                return RunUninstall(purge, yes);
             }
 
             Console.Error.WriteLine($"Unknown command: {args[0]}");
@@ -286,19 +293,65 @@ internal static class Program
         return ok ? 0 : 1;
     }
 
+    private static int RunUninstall(bool purge, bool assumeYes)
+    {
+        var binPath = EmcpUninstaller.ResolveExecutablePath();
+        var dataDir = EmcpUninstaller.ResolveDefaultDataDirectory();
+
+        Console.WriteLine(EmcpLang.T("emcp Uninstall Summary:", "emcp 卸载确认："));
+        Console.WriteLine(EmcpLang.T(
+            $"  Program binary : {binPath ?? "(not a standalone binary)"}",
+            $"  程序文件       ：{binPath ?? "（非独立可执行文件）"}"));
+        Console.WriteLine(purge
+            ? EmcpLang.T($"  User data      : REMOVE {dataDir}", $"  用户数据       ：将一并删除 {dataDir}")
+            : EmcpLang.T($"  User data      : KEEP {dataDir} (use --purge to remove)", $"  用户数据       ：默认保留 {dataDir}（加 --purge 可一并删除）"));
+        Console.WriteLine(EmcpLang.T(
+            "  EasyTier       : Untouched (existing EasyTier services & binaries will NOT be modified)",
+            "  EasyTier 服务  ：不受影响（不会停止或删除现有 EasyTier 服务与核心程序）"));
+
+        if (!assumeYes)
+        {
+            if (Console.IsInputRedirected)
+            {
+                Console.Error.WriteLine(EmcpLang.T(
+                    "Confirmation required. Re-run interactively or pass --yes to confirm.",
+                    "需要确认卸载。请在交互终端运行，或附加 --yes 参数确认。"));
+                return 1;
+            }
+            Console.Write(EmcpLang.T("Proceed with uninstall? [y/N]: ", "确认卸载 emcp？[y/N]："));
+            var reply = (Console.ReadLine() ?? string.Empty).Trim();
+            if (!reply.Equals("y", StringComparison.OrdinalIgnoreCase)
+                && !reply.Equals("yes", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.WriteLine(EmcpLang.T("Uninstall cancelled.", "已取消卸载。"));
+                return 0;
+            }
+        }
+
+        var result = EmcpUninstaller.Uninstall(binPath, dataDir, purge);
+        if (result.Ok)
+        {
+            Console.WriteLine(result.Message);
+            return 0;
+        }
+        Console.Error.WriteLine(result.Message);
+        return 1;
+    }
+
     private static void PrintHelp()
     {
         Console.WriteLine($"{AppTitle} (v{AppVersion})");
         Console.WriteLine("Linux-only standalone TUI for MCP sharing, interoperable with EasyTier-With-Extension (mcp-share).");
         Console.WriteLine();
         Console.WriteLine("Usage:");
-        Console.WriteLine("  emcp                     Launch interactive TUI");
-        Console.WriteLine("  emcp daemon              Run headless sharing daemon");
-        Console.WriteLine("  emcp update              Check and install the latest release");
-        Console.WriteLine("  emcp status [--json]     Show detected AI tools, local MCPs, and EasyTier status");
-        Console.WriteLine("  emcp list [--json]       List local MCP servers");
-        Console.WriteLine("  emcp --lang en|zh        Set interface language");
-        Console.WriteLine("  emcp --version           Show version");
-        Console.WriteLine("  emcp --help              Show this help");
+        Console.WriteLine("  emcp                              Launch interactive TUI");
+        Console.WriteLine("  emcp daemon                       Run headless sharing daemon");
+        Console.WriteLine("  emcp update                       Check and install the latest release");
+        Console.WriteLine("  emcp uninstall [--purge] [--yes]  Uninstall emcp (keeps user data by default; never touches EasyTier)");
+        Console.WriteLine("  emcp status [--json]              Show detected AI tools, local MCPs, and EasyTier status");
+        Console.WriteLine("  emcp list [--json]                List local MCP servers");
+        Console.WriteLine("  emcp --lang en|zh                 Set interface language");
+        Console.WriteLine("  emcp --version                    Show version");
+        Console.WriteLine("  emcp --help                       Show this help");
     }
 }
