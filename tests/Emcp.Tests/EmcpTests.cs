@@ -269,11 +269,13 @@ public sealed class EmcpTests
             Assert.Equal(string.Empty, frame2.BuildAnsiFrame(frame));
         }
 
-        // System tab must render Run Hot-Reload Self-Test exactly once and avoid ⚡ width mismatch
+        // System tab must render Run Hot-Reload Self-Test exactly once, avoid ⚡ width mismatch, and use clear CLI tool label
         tui.CurrentTab = TuiTab.System;
         var sysText = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Equal(1, sysText.Split("Run Hot-Reload Self-Test", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("⚡", sysText);
+        Assert.Contains("Show CLI Tools: Remote Only", sysText);
+        Assert.DoesNotContain("remote_only", sysText);
 
         // Open Mount & Actions modal with Enter (EN)
         tui.CurrentTab = TuiTab.Mcps;

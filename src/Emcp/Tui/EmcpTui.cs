@@ -316,7 +316,7 @@ public sealed class EmcpTui
                     break;
                 case "cli_mode":
                     var mode = _engine.CycleCliDisplayMode();
-                    SetStatus(T($"CLI display: {mode}", $"命令行显示：{FormatCliMode(mode)}"));
+                    SetStatus(T($"Show CLI tools in MCP list: {FormatCliMode(mode)}", $"命令行工具显示：{FormatCliMode(mode)}"));
                     break;
                 case "admin_shell":
                     bool on = _engine.ToggleShellAdmin();
@@ -361,7 +361,7 @@ public sealed class EmcpTui
             new("update", updLabel, Highlight: upd is not null),
             new("register_gw", T("+ Register Hot-Reload Gateways", "+ 为已安装 AI 工具注册热加载")),
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
-            new("cli_mode", T($"CLI Display Mode: {_engine.CliDisplayMode}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
+            new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
             new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）"))
         ];
@@ -1161,9 +1161,9 @@ public sealed class EmcpTui
 
     private static string FormatCliMode(string mode) => mode switch
     {
-        CliDisplayModes.All => T("all", "全部显示"),
-        CliDisplayModes.None => T("none", "全部隐藏"),
-        _ => T("remote_only", "仅远端")
+        CliDisplayModes.All => T("Local & Remote", "全部显示"),
+        CliDisplayModes.None => T("Hidden", "全部隐藏"),
+        _ => T("Remote Only", "仅远端")
     };
 
     private void AdjustScroll(int total, int visible)
