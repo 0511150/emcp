@@ -140,6 +140,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private List<CliInfo> _clis = [];
     private bool _clisScanned;
     private List<ServicePeerInfo> _servicePeers = [];
+    private UpdateInfo? _availableUpdate;
     private Task? _tickTask;
     private int _rev;
     private int _disposed;
@@ -189,6 +190,30 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     public AntigravityMcpGateway CodexGateway => _codexGateway;
     public AntigravityMcpGateway AntigravityGateway => _antigravityGateway;
     public IReadOnlyList<IAppAdapter> Adapters => _adapters;
+    public UpdateInfo? AvailableUpdate => _availableUpdate;
+
+    public async Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
+    {
+        var info = await AutoUpdater.CheckForUpdateAsync(ct).ConfigureAwait(false);
+        if (info is not null)
+        {
+            _availableUpdate = info;
+            Log("INFO", $"New version available: v{info.LatestVersion}");
+            NotifyChanged();
+        }
+        return info;
+    }
+
+    public async Task<(bool Ok, string Message)> ApplyAvailableUpdateAsync(CancellationToken ct = default)
+    {
+        var info = _availableUpdate ?? await CheckForUpdateAsync(ct).ConfigureAwait(false);
+        if (info is null)
+            return (true, EmcpLang.T($"Already up to date (v{Program.AppVersion})", $"当前已是最新版本（v{Program.AppVersion}）"));
+        var res = await AutoUpdater.ApplyUpdateAsync(info, ct).ConfigureAwait(false);
+        Log(res.Ok ? "INFO" : "ERR", res.Message);
+        NotifyChanged();
+        return res;
+    }
 
     private static string ResolveDataDir(string? explicitDir)
     {
@@ -232,6 +257,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
         _ = Task.Run(ScanClisAsync, _cts.Token);
         _ = Task.Run(RefreshRemotesAsync, _cts.Token);
+        _ = Task.Run(() => CheckForUpdateAsync(_cts.Token), _cts.Token);
         ProbeMissing();
 
         _tickTask = Task.Run(BackgroundTickLoopAsync);

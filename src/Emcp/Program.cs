@@ -125,6 +125,10 @@ internal static class Program
             {
                 return await RunTestGatewaysAsync().ConfigureAwait(false);
             }
+            if (cmd == "update")
+            {
+                return await RunUpdateAsync().ConfigureAwait(false);
+            }
 
             Console.Error.WriteLine($"Unknown command: {args[0]}");
             PrintHelp();
@@ -267,6 +271,21 @@ internal static class Program
         return allOk ? 0 : 1;
     }
 
+    private static async Task<int> RunUpdateAsync()
+    {
+        Console.WriteLine(EmcpLang.T($"Checking for updates (current v{AppVersion})...", $"正在检查更新（当前版本 v{AppVersion}）..."));
+        var info = await AutoUpdater.CheckForUpdateAsync().ConfigureAwait(false);
+        if (info is null)
+        {
+            Console.WriteLine(EmcpLang.T($"emcp v{AppVersion} is already up to date.", $"emcp v{AppVersion} 已是最新版本。"));
+            return 0;
+        }
+        Console.WriteLine(EmcpLang.T($"Downloading v{info.LatestVersion}...", $"发现新版本 v{info.LatestVersion}，正在下载..."));
+        var (ok, msg) = await AutoUpdater.ApplyUpdateAsync(info).ConfigureAwait(false);
+        Console.WriteLine(msg);
+        return ok ? 0 : 1;
+    }
+
     private static void PrintHelp()
     {
         Console.WriteLine($"{AppTitle} (v{AppVersion})");
@@ -274,11 +293,11 @@ internal static class Program
         Console.WriteLine();
         Console.WriteLine("Usage:");
         Console.WriteLine("  emcp                     Launch interactive TUI");
-        Console.WriteLine("  emcp daemon              Run headless sharing daemon (port 65000 + 65001-65535 + hot-reload gateways)");
-        Console.WriteLine("  emcp status [--json]     Show detected AI CLIs, local MCPs, and EasyTier status");
+        Console.WriteLine("  emcp daemon              Run headless sharing daemon");
+        Console.WriteLine("  emcp update              Check and install the latest release");
+        Console.WriteLine("  emcp status [--json]     Show detected AI tools, local MCPs, and EasyTier status");
         Console.WriteLine("  emcp list [--json]       List local MCP servers");
-        Console.WriteLine("  emcp test-gateways       Run live MCP JSON-RPC self-test against local hot-reload gateways");
-        Console.WriteLine("  emcp --stdio-bridge URL  Run stdio-to-HTTP MCP client bridge");
+        Console.WriteLine("  emcp --lang en|zh        Set interface language");
         Console.WriteLine("  emcp --version           Show version");
         Console.WriteLine("  emcp --help              Show this help");
     }

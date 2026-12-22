@@ -244,24 +244,35 @@ public sealed class EmcpTests
             Assert.Contains("emcp — A TUI for MCP sharing", lines[0]);
         }
 
-        // Help & Mount modals (EN)
+        // Open Mount & Actions modal with Enter (EN)
         tui.CurrentTab = TuiTab.Mcps;
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('?', ConsoleKey.Oem2, false, false, false));
-        var helpFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Navigation:", helpFrame);
-
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var mountFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Mount:", mountFrame);
+        Assert.Contains("Mount & Actions", mountFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
+
+        // Pressing 'q' must NOT quit; RightArrow switches tab
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('q', ConsoleKey.Q, false, false, false));
+        Assert.Equal(TuiTab.Mcps, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
+        Assert.Equal(TuiTab.Network, tui.CurrentTab);
 
         // Chinese rendering
         EmcpLang.SetLanguage("zh");
+        tui.CurrentTab = TuiTab.Mcps;
         var zhFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("emcp — MCP 共享终端工具", zhFrame);
         Assert.Contains("详情", zhFrame);
         EmcpLang.SetLanguage(null);
+    }
+
+    [Fact]
+    public void AutoUpdater_IsNewer_ComparesSemverCorrectly()
+    {
+        Assert.True(AutoUpdater.IsNewer("v1.0.1", "1.0.0"));
+        Assert.True(AutoUpdater.IsNewer("1.2.0", "1.0.9"));
+        Assert.False(AutoUpdater.IsNewer("v1.0.0", "1.0.0"));
+        Assert.False(AutoUpdater.IsNewer("v0.9.9", "1.0.0"));
     }
 
     [Fact]

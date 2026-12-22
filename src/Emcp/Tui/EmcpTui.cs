@@ -14,8 +14,8 @@ public enum TuiTab
 
 /// <summary>
 /// emcp — A TUI for MCP sharing.
-/// 3-tab split-pane TUI with full EN/ZH localization:
-/// [1] Unified Local + Remote MCP hub with live inspector, [2] Network, [3] System.
+/// Minimal, intuitive controls: Up/Down to select, Left/Right (or Tab) to switch views,
+/// Enter to open contextual actions/mounts, 'a' to add, Esc to close, Ctrl+C to exit.
 /// </summary>
 public sealed class EmcpTui
 {
@@ -25,7 +25,6 @@ public sealed class EmcpTui
     private TuiTab _tab = TuiTab.Mcps;
     private int _selectedIndex;
     private int _scrollOffset;
-    private string? _deviceFilter;
     private string _statusMessage;
     private bool _statusIsError;
     private bool _running;
@@ -48,12 +47,11 @@ public sealed class EmcpTui
     private enum ModalKind
     {
         None,
-        MountApps,
+        McpActions,
         AddMcp,
         AddPeer,
         ConnectNetwork,
-        Inspect,
-        Help
+        Inspect
     }
 
     private sealed record UnifiedItem(
@@ -65,13 +63,17 @@ public sealed class EmcpTui
         LocalMcpRow? Local,
         RemoteServiceView? Remote);
 
+    private sealed record MenuAction(string Id, string Label, bool Highlight = false);
+
     public EmcpTui(EmcpEngine engine)
     {
         _engine = engine;
-        _statusMessage = T("Ready — Enter: mount  f: filter device  a: add MCP  ?: help",
-            "就绪 — 回车: 挂载  f: 切换设备  a: 添加 MCP  ?: 帮助");
+        _statusMessage = T("Ready — ↑↓ Select  ←→ Switch view  Enter Actions / Mount  a Add",
+            "就绪 — ↑↓ 选择  ←→ 切换页面  回车 操作 / 挂载  a 添加");
         _engine.StateChanged += () => Interlocked.Exchange(ref _dirty, 1);
     }
+
+    public bool IsRunning => _running;
 
     public TuiTab CurrentTab
     {
@@ -137,7 +139,7 @@ public sealed class EmcpTui
         try { return Console.WindowHeight; } catch { return 30; }
     }
 
-    // ---------------- Key handling ----------------
+    // ---------------- Minimal Key Handling ----------------
 
     public async Task HandleKeyAsync(ConsoleKeyInfo key, CancellationToken ct = default)
     {
@@ -155,28 +157,18 @@ public sealed class EmcpTui
 
         switch (key.Key)
         {
-            case ConsoleKey.Q:
-                _running = false;
+            case ConsoleKey.LeftArrow:
+                SwitchTab((TuiTab)(((int)_tab + 2) % 3));
                 return;
-            case ConsoleKey.D1:
-                SwitchTab(TuiTab.Mcps);
-                return;
-            case ConsoleKey.D2:
-                SwitchTab(TuiTab.Network);
-                return;
-            case ConsoleKey.D3:
-                SwitchTab(TuiTab.System);
-                return;
+            case ConsoleKey.RightArrow:
             case ConsoleKey.Tab:
-                int delta = key.Modifiers.HasFlag(ConsoleModifiers.Shift) ? -1 : 1;
+                int delta = key.Key == ConsoleKey.Tab && key.Modifiers.HasFlag(ConsoleModifiers.Shift) ? -1 : 1;
                 SwitchTab((TuiTab)(((int)_tab + delta + 3) % 3));
                 return;
             case ConsoleKey.UpArrow:
-            case ConsoleKey.K:
                 MoveSelection(-1);
                 return;
             case ConsoleKey.DownArrow:
-            case ConsoleKey.J:
                 MoveSelection(1);
                 return;
             case ConsoleKey.PageUp:
@@ -185,25 +177,13 @@ public sealed class EmcpTui
             case ConsoleKey.PageDown:
                 MoveSelection(8);
                 return;
-        }
-
-        if (key.KeyChar == '?')
-        {
-            _modal = ModalKind.Help;
-            return;
-        }
-
-        switch (_tab)
-        {
-            case TuiTab.Mcps:
-                await HandleMcpsTabKeyAsync(key).ConfigureAwait(false);
-                break;
-            case TuiTab.Network:
-                await HandleNetworkTabKeyAsync(key, ct).ConfigureAwait(false);
-                break;
-            case TuiTab.System:
-                await HandleSystemTabKeyAsync(key, ct).ConfigureAwait(false);
-                break;
+            case ConsoleKey.A:
+                if (_tab == TuiTab.Mcps) OpenAddMcpModal();
+                else if (_tab == TuiTab.Network) OpenAddPeerModal();
+                return;
+            case ConsoleKey.Enter:
+                await ExecuteCurrentSelectionAsync(ct).ConfigureAwait(false);
+                return;
         }
     }
 
@@ -238,8 +218,8 @@ public sealed class EmcpTui
 
         int count = _tab switch
         {
-            TuiTab.Network => _engine.Network.GetNetworksSnapshot().Count + _engine.ManualPeers.Count,
-            TuiTab.System => _engine.GetGatewayInfos().Count,
+            TuiTab.Network => BuildNetworkActions().Count,
+            TuiTab.System => BuildSystemActions().Count,
             _ => 0
         };
         if (count <= 0) { _selectedIndex = 0; return; }
@@ -262,194 +242,175 @@ public sealed class EmcpTui
         }
     }
 
-    private List<(string? Key, string Label)> GetFilterOptions()
+    private async Task ExecuteCurrentSelectionAsync(CancellationToken ct)
     {
-        var opts = new List<(string? Key, string Label)>
+        if (_tab == TuiTab.Mcps)
         {
-            (null, T("All", "全部")),
-            ("local", T("This Device", "本机"))
-        };
-        foreach (var d in _engine.GetRemoteDevices())
-            opts.Add((d.Id, d.Name));
-        return opts;
-    }
-
-    private void CycleDeviceFilter(int dir)
-    {
-        var opts = GetFilterOptions();
-        int idx = opts.FindIndex(o => string.Equals(o.Key, _deviceFilter, StringComparison.Ordinal));
-        if (idx < 0) idx = 0;
-        idx = (idx + dir + opts.Count) % opts.Count;
-        _deviceFilter = opts[idx].Key;
-        _selectedIndex = 0;
-        _scrollOffset = 0;
-        EnsureSelectableMcpRow();
-        SetStatus(T($"Filter: {opts[idx].Label}", $"筛选设备：{opts[idx].Label}"));
-    }
-
-    private async Task HandleMcpsTabKeyAsync(ConsoleKeyInfo key)
-    {
-        var items = BuildUnifiedItems();
-        EnsureSelectableMcpRow();
-        var sel = _selectedIndex >= 0 && _selectedIndex < items.Count ? items[_selectedIndex] : null;
-
-        switch (key.Key)
-        {
-            case ConsoleKey.LeftArrow:
-            case ConsoleKey.H:
-                CycleDeviceFilter(-1);
-                break;
-            case ConsoleKey.RightArrow:
-            case ConsoleKey.L:
-            case ConsoleKey.F:
-                CycleDeviceFilter(1);
-                break;
-            case ConsoleKey.Enter:
-            case ConsoleKey.Spacebar:
-                if (sel?.Local is { } loc) OpenMountModal(local: loc);
-                else if (sel?.Remote is { } rem) OpenMountModal(remote: rem);
-                break;
-            case ConsoleKey.A:
-                OpenAddMcpModal();
-                break;
-            case ConsoleKey.D:
-                if (sel?.Local is { } delLoc)
-                {
-                    var (ok, msg) = _engine.DeleteLocalMcp(delLoc.Name);
-                    SetStatus(ok ? T($"Deleted '{delLoc.Name}'", $"已删除「{delLoc.Name}」") : T(msg, "仅支持删除手动添加的本机 MCP"), !ok);
-                }
-                else
-                {
-                    SetStatus(T("Only manually added local MCPs can be deleted", "仅支持删除手动添加的本机 MCP"), isError: true);
-                }
-                break;
-            case ConsoleKey.P:
-                if (sel?.Local is { } probeLoc)
-                {
-                    SetStatus(T($"Probing {probeLoc.Name}...", $"正在检测 {probeLoc.Name}..."));
-                    _ = _engine.ProbeRowAsync(probeLoc);
-                }
-                break;
-            case ConsoleKey.I:
-                if (sel?.Local is { } iloc) OpenInspectLocal(iloc);
-                else if (sel?.Remote is { } irem) OpenInspectRemote(irem);
-                break;
-            case ConsoleKey.C:
-                var mode = _engine.CycleCliDisplayMode();
-                SetStatus(T($"CLI display mode: {mode}", $"命令行工具显示模式：{FormatCliMode(mode)}"));
-                break;
-            case ConsoleKey.R:
-                _engine.ReloadAllApps();
-                _engine.ProbeMissing();
-                await _engine.SyncGatewayAsync().ConfigureAwait(false);
-                await _engine.RefreshRemotesAsync().ConfigureAwait(false);
-                SetStatus(T("Refreshed local configs, probes, and remote peers", "已刷新本机配置、工具状态与远端设备"));
-                break;
+            var items = BuildUnifiedItems();
+            EnsureSelectableMcpRow();
+            var sel = _selectedIndex >= 0 && _selectedIndex < items.Count ? items[_selectedIndex] : null;
+            if (sel?.Local is { } loc) OpenMcpActionsModal(local: loc);
+            else if (sel?.Remote is { } rem) OpenMcpActionsModal(remote: rem);
+            return;
         }
-    }
 
-    private async Task HandleNetworkTabKeyAsync(ConsoleKeyInfo key, CancellationToken ct)
-    {
-        var nets = _engine.Network.GetNetworksSnapshot();
-        var manuals = _engine.ManualPeers;
-
-        switch (key.Key)
+        if (_tab == TuiTab.Network)
         {
-            case ConsoleKey.N:
-                OpenConnectNetworkModal();
-                break;
-            case ConsoleKey.A:
-                OpenAddPeerModal();
-                break;
-            case ConsoleKey.T:
-                if (_selectedIndex >= 0 && _selectedIndex < nets.Count)
-                {
-                    bool trusted = _engine.Network.ToggleNetworkTrust(nets[_selectedIndex].NetworkId);
-                    await _engine.SyncGatewayAsync().ConfigureAwait(false);
-                    SetStatus(T($"Network '{nets[_selectedIndex].DisplayName}' trusted = {trusted}",
-                        $"网络「{nets[_selectedIndex].DisplayName}」信任状态：{(trusted ? "已信任" : "未信任")}"));
-                }
-                break;
-            case ConsoleKey.D:
-                if (_selectedIndex >= nets.Count && _selectedIndex - nets.Count < manuals.Count)
-                {
-                    var ip = manuals[_selectedIndex - nets.Count];
-                    var (ok, _) = _engine.RemoveManualPeer(ip);
-                    SetStatus(T($"Removed peer {ip}", $"已移除直连对端 {ip}"), !ok);
-                }
-                break;
-            case ConsoleKey.S:
+            var actions = BuildNetworkActions();
+            if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
+            var act = actions[_selectedIndex];
+            if (act.Id == "connect") OpenConnectNetworkModal();
+            else if (act.Id == "stop")
+            {
                 var managed = _engine.Network.GetManagedNetworks();
                 if (managed.Count > 0)
                 {
                     await _engine.Network.StopManagedNetworkAsync(managed[0].Id).ConfigureAwait(false);
                     SetStatus(T($"Stopped EasyTier network '{managed[0].Config.Name}'", $"已停止 EasyTier 组网「{managed[0].Config.Name}」"));
                 }
-                else
-                {
-                    SetStatus(T("No managed EasyTier network is currently running", "当前没有运行中的托管组网"), isError: true);
-                }
-                break;
-            case ConsoleKey.R:
+            }
+            else if (act.Id == "add_peer") OpenAddPeerModal();
+            else if (act.Id == "refresh")
+            {
                 _engine.Network.RefreshSnapshot();
                 await _engine.SyncGatewayAsync().ConfigureAwait(false);
                 await _engine.RefreshRemotesAsync().ConfigureAwait(false);
-                SetStatus(T("Refreshed interfaces and peers", "已刷新虚拟网卡与对端列表"));
-                break;
+                SetStatus(T("Refreshed interfaces and peers", "已刷新虚拟网卡与对端设备"));
+            }
+            else if (act.Id.StartsWith("trust:", StringComparison.Ordinal))
+            {
+                var netId = act.Id["trust:".Length..];
+                bool trusted = _engine.Network.ToggleNetworkTrust(netId);
+                await _engine.SyncGatewayAsync().ConfigureAwait(false);
+                SetStatus(T($"Trust updated: {(trusted ? "TRUSTED" : "UNTRUSTED")}", $"信任状态已更新：{(trusted ? "已信任" : "未信任")}"));
+            }
+            else if (act.Id.StartsWith("del_peer:", StringComparison.Ordinal))
+            {
+                var ip = act.Id["del_peer:".Length..];
+                var (ok, _) = _engine.RemoveManualPeer(ip);
+                SetStatus(T($"Removed peer {ip}", $"已移除对端 {ip}"), !ok);
+            }
+            return;
+        }
+
+        if (_tab == TuiTab.System)
+        {
+            var actions = BuildSystemActions();
+            if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
+            var act = actions[_selectedIndex];
+            switch (act.Id)
+            {
+                case "update":
+                    SetStatus(T("Checking for updates...", "正在检查更新..."));
+                    var (ok, msg) = await _engine.ApplyAvailableUpdateAsync(ct).ConfigureAwait(false);
+                    SetStatus(msg, !ok);
+                    break;
+                case "register_gw":
+                    SetStatus(T("Registering hot-reload gateways...", "正在注册热加载网关..."));
+                    int n = await _engine.EnsureInstalledGatewaysRegisteredAsync().ConfigureAwait(false);
+                    SetStatus(T($"Registered hot-reload for {n} tool(s)", $"已为 {n} 个 AI 工具注册热加载"));
+                    break;
+                case "test_gw":
+                    SetStatus(T("Testing hot-reload gateways...", "正在自检热加载网关..."));
+                    _lastGatewayTests = await _engine.TestHotReloadGatewaysAsync(ct).ConfigureAwait(false);
+                    int passed = _lastGatewayTests.Count(r => r.Ok);
+                    SetStatus(T($"Self-test complete: {passed}/{_lastGatewayTests.Count} passed", $"自检完成：{passed}/{_lastGatewayTests.Count} 正常"));
+                    break;
+                case "cli_mode":
+                    var mode = _engine.CycleCliDisplayMode();
+                    SetStatus(T($"CLI display: {mode}", $"命令行显示：{FormatCliMode(mode)}"));
+                    break;
+                case "admin_shell":
+                    bool on = _engine.ToggleShellAdmin();
+                    SetStatus(T($"Admin Shell: {(on ? "ON" : "OFF")}", $"管理员终端：{(on ? "开启" : "关闭")}"));
+                    break;
+                case "lang":
+                    EmcpLang.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
+                    SetStatus(T("Switched language to English", "已切换为简体中文"));
+                    break;
+            }
         }
     }
 
-    private async Task HandleSystemTabKeyAsync(ConsoleKeyInfo key, CancellationToken ct)
+    private List<MenuAction> BuildNetworkActions()
     {
-        switch (key.Key)
+        var list = new List<MenuAction>
         {
-            case ConsoleKey.G:
-                SetStatus(T("Registering hot-reload gateways...", "正在为已安装的 AI 工具注册热加载..."));
-                int n = await _engine.EnsureInstalledGatewaysRegisteredAsync().ConfigureAwait(false);
-                SetStatus(T($"Registered hot-reload gateway for {n} tool(s)", $"已为 {n} 个 AI 工具注册热加载"));
-                break;
-            case ConsoleKey.T:
-                SetStatus(T("Running self-test on hot-reload gateways...", "正在检测热加载网关状态..."));
-                _lastGatewayTests = await _engine.TestHotReloadGatewaysAsync(ct).ConfigureAwait(false);
-                int passed = _lastGatewayTests.Count(r => r.Ok);
-                SetStatus(T($"Self-test complete: {passed}/{_lastGatewayTests.Count} passed", $"自检完成：{passed}/{_lastGatewayTests.Count} 正常"));
-                break;
-            case ConsoleKey.X:
-                bool reloaded = await _engine.TriggerCodexControlReloadAsync(ct).ConfigureAwait(false);
-                SetStatus(reloaded
-                    ? T("Codex reloaded", "已触发 Codex 重载")
-                    : T("Codex control socket not found (using local gateway)", "未检测到 Codex 控制通道（使用本地热加载网关）"), !reloaded);
-                break;
-            case ConsoleKey.C:
-                var mode = _engine.CycleCliDisplayMode();
-                SetStatus(T($"CLI display mode: {mode}", $"命令行工具显示模式：{FormatCliMode(mode)}"));
-                break;
-            case ConsoleKey.A:
-                bool on = _engine.ToggleShellAdmin();
-                SetStatus(T($"Shell Admin mode: {(on ? "ON" : "OFF")}", $"管理员终端模式：{(on ? "开启" : "关闭")}"));
-                break;
-            case ConsoleKey.L:
-                EmcpLang.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
-                SetStatus(T("Switched language to English", "已切换界面语言为简体中文"));
-                break;
-            case ConsoleKey.R:
-                _engine.ReloadAllApps();
-                SetStatus(T("Reloaded system status", "已刷新系统状态"));
-                break;
+            new("connect", T("+ Connect EasyTier Network", "+ 连接 EasyTier 组网"), Highlight: true)
+        };
+        var managed = _engine.Network.GetManagedNetworks();
+        if (managed.Count > 0)
+            list.Add(new("stop", T($"■ Stop Network ({managed[0].Config.Name})", $"■ 停止托管组网（{managed[0].Config.Name}）")));
+        list.Add(new("add_peer", T("+ Add Direct Peer IP", "+ 添加直连对端 IP")));
+        list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
+
+        foreach (var n in _engine.Network.GetNetworksSnapshot())
+        {
+            var trust = n.Trusted ? T("TRUSTED", "已信任") : T("UNTRUSTED", "未信任");
+            list.Add(new("trust:" + n.NetworkId, $"{n.DisplayName} ({n.Ipv4}) [{trust}]"));
         }
+        foreach (var ip in _engine.ManualPeers)
+        {
+            list.Add(new("del_peer:" + ip, T($"× Remove Peer {ip}", $"× 移除直连对端 {ip}")));
+        }
+        return list;
+    }
+
+    private List<MenuAction> BuildSystemActions()
+    {
+        var upd = _engine.AvailableUpdate;
+        var updLabel = upd is not null
+            ? T($"↑ Install Update v{upd.LatestVersion} (current v{Program.AppVersion})", $"↑ 立即更新至 v{upd.LatestVersion}（当前 v{Program.AppVersion}）")
+            : T($"↻ Check for Updates (v{Program.AppVersion})", $"↻ 检查更新（当前 v{Program.AppVersion}）");
+
+        return
+        [
+            new("update", updLabel, Highlight: upd is not null),
+            new("register_gw", T("⚡ Register Hot-Reload Gateways", "⚡ 为已安装 AI 工具注册热加载")),
+            new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
+            new("cli_mode", T($"CLI Display Mode: {_engine.CliDisplayMode}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
+            new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
+            new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）"))
+        ];
     }
 
     // ---------------- Modals ----------------
 
-    private void OpenMountModal(LocalMcpRow? local = null, RemoteServiceView? remote = null)
+    private void OpenMcpActionsModal(LocalMcpRow? local = null, RemoteServiceView? remote = null)
     {
         _mountLocalRow = local;
         _mountRemoteRow = remote;
         _modalTitle = local is not null
-            ? T($"Mount: {local.Name}", $"挂载：{local.Name}")
-            : T($"Mount Remote: {remote?.EntryName}", $"挂载远端：{remote?.EntryName}");
+            ? T($"Mount & Actions — {local.Name}", $"挂载与操作 — {local.Name}")
+            : T($"Mount & Actions — {remote?.Service.Name}", $"挂载与操作 — {remote?.Service.Name}");
         _modalSelection = 0;
-        _modal = ModalKind.MountApps;
+        _modal = ModalKind.McpActions;
+    }
+
+    private List<(string Kind, string Id, string Label, bool Checked, bool Highlight)> BuildMcpActionEntries()
+    {
+        var rows = new List<(string, string, string, bool, bool)>();
+        var apps = _engine.GetAppSummaries();
+        var mounted = _mountLocalRow?.MountedApps ?? _mountRemoteRow?.MountedApps ?? new HashSet<string>();
+
+        foreach (var a in apps)
+        {
+            bool on = mounted.Contains(a.Id);
+            var tag = a.HasHotReloadGateway ? T("⚡hot-reload", "⚡热加载") : T("config", "配置文件");
+            var inst = a.Installed ? T("installed", "已安装") : T("not found", "未安装");
+            rows.Add(("app", a.Id, $"{a.Name,-18} ({inst})  {tag}", on, on));
+        }
+
+        if (_mountLocalRow is { Kind: ServiceKind.Http or ServiceKind.Stdio })
+            rows.Add(("act", "probe", T("↻ Probe Tools Now", "↻ 立即检测工具"), false, false));
+
+        rows.Add(("act", "inspect", T("≡ View Full Tool List", "≡ 查看完整工具列表"), false, false));
+        rows.Add(("act", "refresh", T("↻ Refresh All MCPs & Peers", "↻ 刷新全部 MCP 与对端"), false, false));
+
+        if (_mountLocalRow is { Auto: false })
+            rows.Add(("act", "delete", T("× Delete This Local MCP", "× 删除此本机 MCP"), false, false));
+
+        return rows;
     }
 
     private void OpenAddMcpModal()
@@ -486,63 +447,48 @@ public sealed class EmcpTui
         _modal = ModalKind.ConnectNetwork;
     }
 
-    private void OpenInspectLocal(LocalMcpRow row)
+    private void OpenInspectModal()
     {
-        _modalTitle = T($"Tools — {row.Name}", $"工具列表 — {row.Name}");
         _inspectScroll = 0;
-        var lines = new List<string>
+        var lines = new List<string>();
+        if (_mountLocalRow is { } row)
         {
-            T($"Kind     : {row.Kind}", $"类型：{FormatKind(row.Kind)}"),
-            T($"Port     : {(row.Port > 0 ? row.Port.ToString() : "-")}", $"端口：{(row.Port > 0 ? row.Port.ToString() : "-")}"),
-            T($"Target   : {row.Definition.Summary()}", $"目标：{row.Definition.Summary()}"),
-            ""
-        };
-        if (row.Probe is { Ok: true } p)
-        {
-            lines.Add(T($"Tools ({p.Tools.Count}, {p.LatencyMs}ms):", $"工具列表（共 {p.Tools.Count} 个，耗时 {p.LatencyMs}ms）："));
-            foreach (var t in p.Tools)
+            _modalTitle = T($"Tools — {row.Name}", $"工具列表 — {row.Name}");
+            lines.Add(T($"Kind     : {row.Kind}", $"类型：{FormatKind(row.Kind)}"));
+            lines.Add(T($"Port     : {(row.Port > 0 ? row.Port.ToString() : "-")}", $"端口：{(row.Port > 0 ? row.Port.ToString() : "-")}"));
+            lines.Add(T($"Target   : {row.Definition.Summary()}", $"目标：{row.Definition.Summary()}"));
+            lines.Add("");
+            if (row.Probe is { Ok: true } p)
             {
-                lines.Add($"  • {t.Name}");
-                if (!string.IsNullOrWhiteSpace(t.Description))
-                    lines.Add($"      {t.Description.Replace('\n', ' ').Trim()}");
+                lines.Add(T($"Tools ({p.Tools.Count}, {p.LatencyMs}ms):", $"工具列表（共 {p.Tools.Count} 个，耗时 {p.LatencyMs}ms）："));
+                foreach (var t in p.Tools)
+                {
+                    lines.Add($"  • {t.Name}");
+                    if (!string.IsNullOrWhiteSpace(t.Description))
+                        lines.Add($"      {t.Description.Replace('\n', ' ').Trim()}");
+                }
             }
+            else if (row.Probe is { Ok: false } err)
+                lines.Add(T($"Probe Error: {err.Error}", $"检测失败：{err.Error}"));
+            else
+                lines.Add(T("Not probed yet.", "尚未检测。"));
         }
-        else if (row.Probe is { Ok: false } err)
+        else if (_mountRemoteRow is { } remote)
         {
-            lines.Add(T($"Probe Error: {err.Error}", $"检测失败：{err.Error}"));
-        }
-        else
-        {
-            lines.Add(T("Not probed yet — press 'p' to probe.", "尚未检测，按 p 键立即检测。"));
-        }
-        _inspectLines = lines;
-        _modal = ModalKind.Inspect;
-    }
-
-    private void OpenInspectRemote(RemoteServiceView remote)
-    {
-        _modalTitle = T($"Tools — {remote.Service.Name} @ {remote.DeviceName}", $"工具列表 — {remote.Service.Name} @ {remote.DeviceName}");
-        _inspectScroll = 0;
-        var lines = new List<string>
-        {
-            T($"Device   : {remote.DeviceName} ({remote.DeviceIp})", $"设备：{remote.DeviceName} ({remote.DeviceIp})"),
-            T($"Endpoint : http://{remote.DeviceIp}:{remote.Service.Port}{remote.Service.Path}", $"地址：http://{remote.DeviceIp}:{remote.Service.Port}{remote.Service.Path}"),
-            ""
-        };
-        if (remote.Service.Tools is { Count: > 0 } tools)
-        {
-            lines.Add(T($"Tools ({tools.Count}):", $"工具列表（共 {tools.Count} 个）："));
-            foreach (var t in tools)
+            _modalTitle = T($"Tools — {remote.Service.Name} @ {remote.DeviceName}", $"工具列表 — {remote.Service.Name} @ {remote.DeviceName}");
+            lines.Add(T($"Device   : {remote.DeviceName} ({remote.DeviceIp})", $"设备：{remote.DeviceName} ({remote.DeviceIp})"));
+            lines.Add(T($"Endpoint : http://{remote.DeviceIp}:{remote.Service.Port}{remote.Service.Path}", $"地址：http://{remote.DeviceIp}:{remote.Service.Port}{remote.Service.Path}"));
+            lines.Add("");
+            if (remote.Service.Tools is { Count: > 0 } tools)
             {
-                lines.Add($"  • {t.Name}");
-                if (!string.IsNullOrWhiteSpace(t.Description))
-                    lines.Add($"      {t.Description.Replace('\n', ' ').Trim()}");
+                lines.Add(T($"Tools ({tools.Count}):", $"工具列表（共 {tools.Count} 个）："));
+                foreach (var t in tools)
+                {
+                    lines.Add($"  • {t.Name}");
+                    if (!string.IsNullOrWhiteSpace(t.Description))
+                        lines.Add($"      {t.Description.Replace('\n', ' ').Trim()}");
+                }
             }
-        }
-        else
-        {
-            lines.Add(T($"Reported tools: {remote.Service.ToolCount?.ToString() ?? "unknown"}",
-                $"工具数量：{remote.Service.ToolCount?.ToString() ?? "未知"}"));
         }
         _inspectLines = lines;
         _modal = ModalKind.Inspect;
@@ -558,54 +504,82 @@ public sealed class EmcpTui
 
         switch (_modal)
         {
-            case ModalKind.Help:
-                if (key.Key is ConsoleKey.Enter or ConsoleKey.Spacebar or ConsoleKey.Q || key.KeyChar == '?')
-                    _modal = ModalKind.None;
-                return;
-
             case ModalKind.Inspect:
-                if (key.Key is ConsoleKey.UpArrow or ConsoleKey.K) _inspectScroll = Math.Max(0, _inspectScroll - 1);
-                else if (key.Key is ConsoleKey.DownArrow or ConsoleKey.J) _inspectScroll = Math.Min(Math.Max(0, _inspectLines.Count - 1), _inspectScroll + 1);
-                else if (key.Key is ConsoleKey.Enter or ConsoleKey.Q) _modal = ModalKind.None;
+                if (key.Key == ConsoleKey.UpArrow) _inspectScroll = Math.Max(0, _inspectScroll - 1);
+                else if (key.Key == ConsoleKey.DownArrow) _inspectScroll = Math.Min(Math.Max(0, _inspectLines.Count - 1), _inspectScroll + 1);
+                else if (key.Key == ConsoleKey.Enter) _modal = ModalKind.None;
                 return;
 
-            case ModalKind.MountApps:
-                var apps = _engine.GetAppSummaries();
-                if (key.Key is ConsoleKey.UpArrow or ConsoleKey.K) _modalSelection = Math.Max(0, _modalSelection - 1);
-                else if (key.Key is ConsoleKey.DownArrow or ConsoleKey.J) _modalSelection = Math.Min(apps.Count - 1, _modalSelection + 1);
-                else if (key.Key is ConsoleKey.Spacebar or ConsoleKey.Enter && _modalSelection < apps.Count)
+            case ModalKind.McpActions:
+                var entries = BuildMcpActionEntries();
+                if (key.Key == ConsoleKey.UpArrow) _modalSelection = Math.Max(0, _modalSelection - 1);
+                else if (key.Key == ConsoleKey.DownArrow) _modalSelection = Math.Min(entries.Count - 1, _modalSelection + 1);
+                else if (key.Key == ConsoleKey.Enter && _modalSelection < entries.Count)
                 {
-                    var app = apps[_modalSelection];
-                    if (_mountLocalRow is not null)
+                    var item = entries[_modalSelection];
+                    if (item.Kind == "app")
                     {
-                        var fresh = _engine.GetLocalRows().FirstOrDefault(r => r.ServiceId == _mountLocalRow.ServiceId) ?? _mountLocalRow;
-                        bool wasMounted = fresh.MountedApps.Contains(app.Id);
-                        var (ok, msg) = _engine.ToggleLocalMount(fresh, app.Id);
-                        _mountLocalRow = _engine.GetLocalRows().FirstOrDefault(r => r.ServiceId == fresh.ServiceId) ?? fresh;
-                        SetStatus(ok
-                            ? (wasMounted
-                                ? T($"Unmounted '{fresh.Name}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.Name}」")
-                                : T($"Mounted '{fresh.Name}' to {app.Name}", $"已挂载「{fresh.Name}」到 {app.Name}（热加载已生效）"))
-                            : msg, !ok);
+                        var app = _engine.GetAppSummaries().First(a => a.Id == item.Id);
+                        if (_mountLocalRow is not null)
+                        {
+                            var fresh = _engine.GetLocalRows().FirstOrDefault(r => r.ServiceId == _mountLocalRow.ServiceId) ?? _mountLocalRow;
+                            bool wasMounted = fresh.MountedApps.Contains(app.Id);
+                            var (ok, msg) = _engine.ToggleLocalMount(fresh, app.Id);
+                            _mountLocalRow = _engine.GetLocalRows().FirstOrDefault(r => r.ServiceId == fresh.ServiceId) ?? fresh;
+                            SetStatus(ok
+                                ? (wasMounted
+                                    ? T($"Unmounted '{fresh.Name}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.Name}」")
+                                    : T($"Mounted '{fresh.Name}' to {app.Name}", $"已挂载「{fresh.Name}」到 {app.Name}（热加载已生效）"))
+                                : msg, !ok);
+                        }
+                        else if (_mountRemoteRow is not null)
+                        {
+                            var fresh = _engine.GetRemoteDevices().SelectMany(d => d.Services)
+                                .FirstOrDefault(s => s.DeviceId == _mountRemoteRow.DeviceId && s.Service.Id == _mountRemoteRow.Service.Id) ?? _mountRemoteRow;
+                            bool wasMounted = fresh.MountedApps.Contains(app.Id);
+                            var (ok, msg) = _engine.ToggleRemoteMount(fresh, app.Id);
+                            _mountRemoteRow = _engine.GetRemoteDevices().SelectMany(d => d.Services)
+                                .FirstOrDefault(s => s.DeviceId == fresh.DeviceId && s.Service.Id == fresh.Service.Id) ?? fresh;
+                            SetStatus(ok
+                                ? (wasMounted
+                                    ? T($"Unmounted '{fresh.EntryName}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.EntryName}」")
+                                    : T($"Mounted '{fresh.EntryName}' to {app.Name}", $"已挂载「{fresh.EntryName}」到 {app.Name}（热加载已生效）"))
+                                : msg, !ok);
+                        }
                     }
-                    else if (_mountRemoteRow is not null)
+                    else
                     {
-                        var fresh = _engine.GetRemoteDevices().SelectMany(d => d.Services)
-                            .FirstOrDefault(s => s.DeviceId == _mountRemoteRow.DeviceId && s.Service.Id == _mountRemoteRow.Service.Id) ?? _mountRemoteRow;
-                        bool wasMounted = fresh.MountedApps.Contains(app.Id);
-                        var (ok, msg) = _engine.ToggleRemoteMount(fresh, app.Id);
-                        _mountRemoteRow = _engine.GetRemoteDevices().SelectMany(d => d.Services)
-                            .FirstOrDefault(s => s.DeviceId == fresh.DeviceId && s.Service.Id == fresh.Service.Id) ?? fresh;
-                        SetStatus(ok
-                            ? (wasMounted
-                                ? T($"Unmounted '{fresh.EntryName}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.EntryName}」")
-                                : T($"Mounted '{fresh.EntryName}' to {app.Name}", $"已挂载「{fresh.EntryName}」到 {app.Name}（热加载已生效）"))
-                            : msg, !ok);
+                        switch (item.Id)
+                        {
+                            case "probe":
+                                if (_mountLocalRow is not null)
+                                {
+                                    SetStatus(T($"Probing {_mountLocalRow.Name}...", $"正在检测 {_mountLocalRow.Name}..."));
+                                    _ = _engine.ProbeRowAsync(_mountLocalRow);
+                                }
+                                _modal = ModalKind.None;
+                                break;
+                            case "inspect":
+                                OpenInspectModal();
+                                break;
+                            case "refresh":
+                                _engine.ReloadAllApps();
+                                _engine.ProbeMissing();
+                                await _engine.SyncGatewayAsync().ConfigureAwait(false);
+                                await _engine.RefreshRemotesAsync().ConfigureAwait(false);
+                                SetStatus(T("Refreshed all MCPs and peers", "已刷新全部 MCP 与对端"));
+                                _modal = ModalKind.None;
+                                break;
+                            case "delete":
+                                if (_mountLocalRow is not null)
+                                {
+                                    var (ok, msg) = _engine.DeleteLocalMcp(_mountLocalRow.Name);
+                                    SetStatus(ok ? T($"Deleted '{_mountLocalRow.Name}'", $"已删除「{_mountLocalRow.Name}」") : msg, !ok);
+                                }
+                                _modal = ModalKind.None;
+                                break;
+                        }
                     }
-                }
-                else if (key.Key == ConsoleKey.Q)
-                {
-                    _modal = ModalKind.None;
                 }
                 return;
 
@@ -727,18 +701,14 @@ public sealed class EmcpTui
             .Select(n => EasyTierExt.PluginKit.HostNetworks.StripPrefix(n.Ipv4) ?? n.Ipv4)
             .FirstOrDefault() ?? T("local", "本机");
 
-        if (_deviceFilter is null or "local")
-        {
-            var localRows = _engine.GetLocalRows();
-            list.Add(new UnifiedItem(true, "local", T("This Device", "本机"),
-                T($"{localIp} · {localRows.Count} service(s)", $"{localIp} · {localRows.Count} 项服务"), true, null, null));
-            foreach (var r in localRows)
-                list.Add(new UnifiedItem(false, "local", "", "", true, r, null));
-        }
+        var localRows = _engine.GetLocalRows();
+        list.Add(new UnifiedItem(true, "local", T("This Device", "本机"),
+            T($"{localIp} · {localRows.Count} service(s)", $"{localIp} · {localRows.Count} 项服务"), true, null, null));
+        foreach (var r in localRows)
+            list.Add(new UnifiedItem(false, "local", "", "", true, r, null));
 
         foreach (var d in _engine.GetRemoteDevices())
         {
-            if (_deviceFilter is not null && !string.Equals(_deviceFilter, d.Id, StringComparison.Ordinal)) continue;
             var sub = d.Error is not null
                 ? $"{d.Ip} · {d.Error}"
                 : T($"{d.Ip} · {d.Os} · {d.Services.Count} service(s)", $"{d.Ip} · {d.Os} · {d.Services.Count} 项服务");
@@ -789,9 +759,10 @@ public sealed class EmcpTui
             ? T("● Mesh Ready", "● 组网就绪")
             : T("○ Local", "○ 仅本机");
         var peerCount = _engine.GetRemoteDevices().Count(d => d.Online);
+        var upd = _engine.AvailableUpdate is { } u ? T($"  │  ↑ v{u.LatestVersion}", $"  │  ↑ 新版本 v{u.LatestVersion}") : "";
 
         buf.WriteText(1, 0, T("emcp — A TUI for MCP sharing", "emcp — MCP 共享终端工具"), CellStyle.HeaderBar, buf.Width - 2);
-        var right = T($" {gwBadge}  │  {ipText}  │  Peers: {peerCount} ", $" {gwBadge}  │  {ipText}  │  在线设备：{peerCount} ");
+        var right = T($" {gwBadge}  │  {ipText}  │  Peers: {peerCount}{upd} ", $" {gwBadge}  │  {ipText}  │  在线设备：{peerCount}{upd} ");
         int rx = Math.Max(30, buf.Width - ScreenBuffer.DisplayWidth(right) - 1);
         buf.WriteText(rx, 0, right, CellStyle.HeaderBar, buf.Width - rx);
     }
@@ -801,30 +772,15 @@ public sealed class EmcpTui
         buf.FillRect(0, 1, buf.Width, 1, CellStyle.Dim);
         var tabs = new[]
         {
-            (TuiTab.Mcps, T(" 1 MCPs ", " 1 MCP 列表 ")),
-            (TuiTab.Network, T(" 2 Network ", " 2 组网 ")),
-            (TuiTab.System, T(" 3 System ", " 3 系统 "))
+            (TuiTab.Mcps, T("  MCPs  ", "  MCP 列表  ")),
+            (TuiTab.Network, T("  Network  ", "  组网  ")),
+            (TuiTab.System, T("  System  ", "  系统  "))
         };
         int x = 1;
         foreach (var (t, label) in tabs)
         {
             var style = t == _tab ? CellStyle.TabActive : CellStyle.TabInactive;
             x += buf.WriteText(x, 1, label, style, buf.Width - x) + 1;
-        }
-
-        if (_tab == TuiTab.Mcps)
-        {
-            var opts = GetFilterOptions();
-            x += 2;
-            x += buf.WriteText(x, 1, T("Filter:", "筛选："), CellStyle.Dim, buf.Width - x) + 1;
-            foreach (var (key, label) in opts)
-            {
-                bool active = string.Equals(key, _deviceFilter, StringComparison.Ordinal);
-                var pill = active ? $"[{label}]" : $" {label} ";
-                var style = active ? CellStyle.BoldCyan : CellStyle.Dim;
-                if (x + ScreenBuffer.DisplayWidth(pill) >= buf.Width - 1) break;
-                x += buf.WriteText(x, 1, pill, style, buf.Width - x) + 1;
-            }
         }
     }
 
@@ -968,10 +924,6 @@ public sealed class EmcpTui
                     buf.WriteText(ix, row++, T("Probe Error", "检测失败"), CellStyle.BoldRed, iw);
                     if (row < maxY) buf.WriteText(ix, row++, ScreenBuffer.Truncate(err.Error, iw), CellStyle.Red, iw);
                 }
-                else if (loc.Kind is ServiceKind.Http or ServiceKind.Stdio)
-                {
-                    buf.WriteText(ix, row++, T("Press 'p' to probe tools", "按 p 检测可用工具"), CellStyle.Dim, iw);
-                }
             }
         }
         else if (item.Remote is { } rem)
@@ -1006,7 +958,7 @@ public sealed class EmcpTui
     private void DrawInspectorMounts(ScreenBuffer buf, int ix, ref int row, int stopY, int iw, IReadOnlySet<string> mounted)
     {
         if (row >= stopY) return;
-        buf.WriteText(ix, row++, T("AI Tools (Enter to toggle)", "已挂载 AI 工具（回车切换）"), CellStyle.Bold, iw);
+        buf.WriteText(ix, row++, T("AI Tools (Enter to mount)", "已挂载 AI 工具（回车管理）"), CellStyle.Bold, iw);
         var apps = _engine.GetAppSummaries()
             .OrderByDescending(a => a.Installed)
             .ThenByDescending(a => mounted.Contains(a.Id))
@@ -1042,128 +994,95 @@ public sealed class EmcpTui
 
     private void DrawNetworkSplitView(ScreenBuffer buf, int y, int h)
     {
-        int leftW = Math.Max(40, buf.Width / 2);
+        int leftW = Math.Max(42, buf.Width / 2);
         int rightW = buf.Width - leftW;
 
-        var nets = _engine.Network.GetNetworksSnapshot();
-        var manuals = _engine.ManualPeers;
-        var managed = _engine.Network.GetManagedNetworks();
+        var actions = BuildNetworkActions();
         var remotes = _engine.GetRemoteDevices();
 
-        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("EasyTier Mesh", "EasyTier 组网"));
+        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("Network Actions", "组网操作"));
         int row = y + 1;
         int lw = leftW - 4;
         var gw = _engine.Network.GatewayListening
             ? T("● Listening on 65000", "● 已监听 65000 端口")
             : T("○ Idle", "○ 未监听");
-        buf.WriteText(2, row++, T("Gateway    ", "统一网关：") + gw, _engine.Network.GatewayListening ? CellStyle.Green : CellStyle.Yellow, lw);
-        buf.WriteText(2, row++, T(
-            $"Core CLI   core={(_engine.Network.EasyTierCorePath is not null ? "ready" : "missing")} · cli={(_engine.Network.EasyTierCliPath is not null ? "ready" : "missing")}",
-            $"核心组件：core {(_engine.Network.EasyTierCorePath is not null ? "已就绪" : "未找到")} · cli {(_engine.Network.EasyTierCliPath is not null ? "已就绪" : "未找到")}"),
-            CellStyle.Dim, lw);
-        if (managed.Count > 0)
-            buf.WriteText(2, row++, T($"Managed    {managed[0].Config.Name} (PID {managed[0].Pid})", $"托管网络：{managed[0].Config.Name} (PID {managed[0].Pid})"), CellStyle.BoldCyan, lw);
+        buf.WriteText(2, row++, T("Gateway  ", "统一网关：") + gw, _engine.Network.GatewayListening ? CellStyle.Green : CellStyle.Yellow, lw);
         row++;
-        buf.WriteText(2, row++, T("Interfaces (t: toggle trust)", "虚拟网卡（t 切换信任）"), CellStyle.Bold, lw);
-        int idx = 0;
-        if (nets.Count == 0)
+
+        for (int i = 0; i < actions.Count && row < y + h - 1; i++)
         {
-            buf.WriteText(2, row++, T(" No virtual interface detected.", " 未检测到虚拟网卡。"), CellStyle.Dim, lw);
-            buf.WriteText(2, row++, T(" Press 'n' to connect EasyTier.", " 按 n 连接 EasyTier 组网。"), CellStyle.Dim, lw);
-        }
-        else
-        {
-            foreach (var n in nets)
-            {
-                if (row >= y + h - 1) break;
-                bool sel = idx == _selectedIndex;
-                if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
-                var trust = n.Trusted ? T("TRUSTED", "已信任") : T("UNTRUSTED", "未信任");
-                buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {n.DisplayName,-12} {n.Ipv4,-16} [{trust}]", sel ? CellStyle.SelectedRow : n.Trusted ? CellStyle.Green : CellStyle.Yellow, lw);
-                idx++;
-            }
+            bool sel = i == _selectedIndex;
+            if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
+            var a = actions[i];
+            var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldCyan : CellStyle.Default;
+            buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
         }
 
-        buf.DrawBox(leftW, y, rightW, h, CellStyle.Dim, CellStyle.Default, T($"Peers ({remotes.Count})", $"组网设备（{remotes.Count}）"));
+        buf.DrawBox(leftW, y, rightW, h, CellStyle.Dim, CellStyle.Default, T($"Discovered Peers ({remotes.Count})", $"已发现设备（{remotes.Count}）"));
         int rx = leftW + 2;
         int rw = rightW - 4;
         int rrow = y + 1;
-        buf.WriteText(rx, rrow++, T("Discovered Devices", "已发现设备"), CellStyle.Bold, rw);
         if (remotes.Count == 0)
         {
-            buf.WriteText(rx, rrow++, T(" Waiting for peers on trusted networks...", " 正在等待信任网络中的其他设备..."), CellStyle.Dim, rw);
+            buf.WriteText(rx, rrow++, T("Waiting for peers on trusted networks...", "正在等待信任网络中的其他设备..."), CellStyle.Dim, rw);
         }
         else
         {
             foreach (var d in remotes)
             {
-                if (rrow >= y + h - 5) break;
-                var dot = d.Online ? "●" : "○";
-                buf.WriteText(rx, rrow++, T($" {dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} svc",
-                    $" {dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} 项"), d.Online ? CellStyle.Green : CellStyle.Dim, rw);
-            }
-        }
-        rrow++;
-        if (rrow < y + h - 2)
-        {
-            buf.WriteText(rx, rrow++, T("Manual Direct Peers (a: add  d: del)", "手动直连对端（a 添加  d 删除）"), CellStyle.Bold, rw);
-            if (manuals.Count == 0 && rrow < y + h - 1)
-                buf.WriteText(rx, rrow++, T(" (none)", " （无）"), CellStyle.Dim, rw);
-            foreach (var ip in manuals)
-            {
                 if (rrow >= y + h - 1) break;
-                bool sel = idx == _selectedIndex;
-                if (sel) buf.FillRect(leftW + 1, rrow, rightW - 2, 1, CellStyle.SelectedRow);
-                buf.WriteText(rx, rrow++, $" {(sel ? "▸" : " ")} {ip}", sel ? CellStyle.SelectedRow : CellStyle.Default, rw);
-                idx++;
+                var dot = d.Online ? "●" : "○";
+                buf.WriteText(rx, rrow++, T($"{dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} svc",
+                    $"{dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} 项"), d.Online ? CellStyle.Green : CellStyle.Dim, rw);
             }
         }
     }
 
     private void DrawSystemSplitView(ScreenBuffer buf, int y, int h)
     {
-        int topH = Math.Min(12, Math.Max(8, h / 2));
-        int botY = y + topH;
-        int botH = h - topH;
+        int leftW = Math.Max(44, (int)(buf.Width * 0.48));
+        int rightW = buf.Width - leftW;
 
-        var gws = _engine.GetGatewayInfos();
-        buf.DrawBox(0, y, buf.Width, topH, CellStyle.Cyan, CellStyle.Default,
-            T("Hot-Reload Gateways & Settings", "热加载网关与设置"));
-        int innerW = buf.Width - 4;
+        var actions = BuildSystemActions();
+        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("System & Updates", "系统与更新"));
         int row = y + 1;
+        int lw = leftW - 4;
 
-        for (int i = 0; i < gws.Count && row < y + topH - 2; i++)
+        for (int i = 0; i < actions.Count && row < y + h - 1; i++)
         {
-            var g = gws[i];
             bool sel = i == _selectedIndex;
-            if (sel) buf.FillRect(1, row, buf.Width - 2, 1, CellStyle.SelectedRow);
-            var status = g.Listening ? $"● {g.Url}" : T("○ idle", "○ 未启动");
-            var reg = g.RegisteredInConfig ? T("registered", "已注册") : T("unregistered", "未注册");
+            if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
+            var a = actions[i];
+            var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
+            buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
+        }
+
+        // Right pane: Hot-Reload Gateway Status + Activity Log
+        int gwH = Math.Min(7, Math.Max(5, h / 3));
+        var gws = _engine.GetGatewayInfos();
+        buf.DrawBox(leftW, y, rightW, gwH, CellStyle.Dim, CellStyle.Default, T("Hot-Reload Status", "热加载状态"));
+        int rx = leftW + 2;
+        int rw = rightW - 4;
+        int grow = y + 1;
+        foreach (var g in gws)
+        {
+            if (grow >= y + gwH - 1) break;
+            var dot = g.Listening ? "●" : "○";
             var testBadge = _lastGatewayTests?.FirstOrDefault(t => t.AppId == g.AppId) is { } tr
                 ? (tr.Ok ? $" ✓ {tr.LatencyMs}ms" : T(" ✗ fail", " ✗ 失败"))
                 : "";
-            var line = T(
-                $" {(sel ? "▸" : " ")} {g.AppName,-18} {status,-31} [{reg,-12}] sessions={g.ActiveSessions} backends={g.HostedBackends}{testBadge}",
-                $" {(sel ? "▸" : " ")} {g.AppName,-18} {status,-31} [{reg}] 会话:{g.ActiveSessions} 后端:{g.HostedBackends}{testBadge}");
-            buf.WriteText(2, row++, line, sel ? CellStyle.SelectedRow : g.Listening ? CellStyle.Green : CellStyle.Dim, innerW);
+            buf.WriteText(rx, grow++, $"{dot} {g.AppName,-16} {(g.Listening ? $":{g.Port}" : T("idle", "未启动")),-8} {T($"backends:{g.HostedBackends}", $"后端:{g.HostedBackends}")}{testBadge}",
+                g.Listening ? CellStyle.Green : CellStyle.Dim, rw);
         }
 
-        row++;
-        if (row < y + topH - 1)
-        {
-            var (pStart, pEnd) = _engine.PortRange;
-            buf.WriteText(2, row,
-                T($"Settings   Ports: {pStart}-{pEnd}  │  CLI [c]: {_engine.CliDisplayMode}  │  Admin Shell [a]: {(_engine.ShellAdmin ? "ON" : "OFF")}  │  Lang [l]: EN",
-                  $"设置：端口段 {pStart}-{pEnd}  │  命令行显示[c]：{FormatCliMode(_engine.CliDisplayMode)}  │  管理员终端[a]：{(_engine.ShellAdmin ? "开" : "关")}  │  语言[l]：中文"),
-                CellStyle.BoldCyan, innerW);
-        }
-
+        int logY = y + gwH;
+        int logH = h - gwH;
         var logs = _engine.GetLogs();
-        buf.DrawBox(0, botY, buf.Width, botH, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
-        int logRow = botY + 1;
-        int visibleLogs = Math.Max(1, botH - 2);
+        buf.DrawBox(leftW, logY, rightW, logH, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
+        int lrow = logY + 1;
+        int visibleLogs = Math.Max(1, logH - 2);
         int start = Math.Max(0, logs.Count - visibleLogs);
-        for (int i = start; i < logs.Count && logRow < botY + botH - 1; i++)
+        for (int i = start; i < logs.Count && lrow < logY + logH - 1; i++)
         {
             var e = logs[i];
             var style = e.Level switch
@@ -1173,7 +1092,7 @@ public sealed class EmcpTui
                 "MOUNT" or "GW" or "TEST" => CellStyle.Green,
                 _ => CellStyle.Dim
             };
-            buf.WriteText(2, logRow++, $"{e.Timestamp:HH:mm:ss} [{e.Level,-5}] {e.Message}", style, innerW);
+            buf.WriteText(rx, lrow++, $"{e.Timestamp:HH:mm:ss} {e.Message}", style, rw);
         }
     }
 
@@ -1185,25 +1104,16 @@ public sealed class EmcpTui
         buf.WriteText(1, statusY, _statusMessage, _statusIsError ? CellStyle.BoldRed : CellStyle.Green, buf.Width - 2);
 
         buf.FillRect(0, keysY, buf.Width, 1, CellStyle.FooterBar);
-        var keys = _tab switch
-        {
-            TuiTab.Mcps => T(
-                " ↑↓:Select  ←→/f:Filter  Enter:Mount  a:Add  d:Del  p:Probe  i:Tools  r:Refresh  1-3:Tabs  ?:Help  q:Quit",
-                " ↑↓:选择  ←→/f:筛选设备  回车:挂载  a:添加  d:删除  p:检测  i:工具  r:刷新  1-3:切换页  ?:帮助  q:退出"),
-            TuiTab.Network => T(
-                " ↑↓:Select  n:Connect EasyTier  s:Stop  t:Trust  a:Add Peer  d:Del Peer  r:Refresh  1-3:Tabs  ?:Help  q:Quit",
-                " ↑↓:选择  n:连接组网  s:停止  t:信任  a:添加对端  d:删除对端  r:刷新  1-3:切换页  ?:帮助  q:退出"),
-            _ => T(
-                " g:Register Gateways  t:Self-Test  x:Codex Reload  c:CLI Mode  a:Admin Shell  l:Lang  1-3:Tabs  ?:Help  q:Quit",
-                " g:注册热加载  t:自检  x:重载Codex  c:命令行显示  a:管理员终端  l:切换语言  1-3:切换页  ?:帮助  q:退出")
-        };
+        var keys = T(
+            " ↑↓ Select   ←→ Switch View   Enter Open / Mount   a Add   Ctrl+C Exit",
+            " ↑↓ 选择   ←→ 切换页面   回车 操作 / 挂载   a 添加   Ctrl+C 退出");
         buf.WriteText(0, keysY, keys, CellStyle.FooterBar, buf.Width);
     }
 
     private void DrawModal(ScreenBuffer buf)
     {
         int mw = Math.Min(buf.Width - 4, 68);
-        int mh = Math.Min(buf.Height - 4, 17);
+        int mh = Math.Min(buf.Height - 4, 18);
         int mx = (buf.Width - mw) / 2;
         int my = (buf.Height - mh) / 2;
 
@@ -1212,57 +1122,20 @@ public sealed class EmcpTui
 
         switch (_modal)
         {
-            case ModalKind.Help:
-                var help = EmcpLang.IsZh
-                    ? new[]
-                    {
-                        "emcp — MCP 共享终端工具",
-                        "",
-                        "导航：",
-                        "  1 / 2 / 3 / Tab   切换页面（MCP 列表 / 组网 / 系统）",
-                        "  ↑↓ 或 j/k         上下选择",
-                        "  ←→ 或 f           按设备筛选 MCP",
-                        "",
-                        "操作：",
-                        "  回车 / 空格       挂载或取消挂载到 AI 工具",
-                        "  a / d             添加或删除 MCP / 直连对端",
-                        "  p / i             检测工具 / 查看完整工具列表",
-                        "  r / ? / q         刷新 / 帮助 / 退出"
-                    }
-                    : new[]
-                    {
-                        "emcp — A TUI for MCP sharing",
-                        "",
-                        "Navigation:",
-                        "  1 / 2 / 3 / Tab   Switch views (MCPs / Network / System)",
-                        "  ↑↓ or j/k         Select item",
-                        "  ←→ or f           Filter MCPs by device",
-                        "",
-                        "Actions:",
-                        "  Enter / Space     Mount or unmount for AI tools",
-                        "  a / d             Add or delete MCP / direct peer",
-                        "  p / i             Probe tools / Full tool list",
-                        "  r / ? / q         Refresh / Help / Quit"
-                    };
-                for (int i = 0; i < help.Length && my + 1 + i < my + mh - 1; i++)
-                    buf.WriteText(mx + 2, my + 1 + i, help[i], i == 0 ? CellStyle.BoldCyan : CellStyle.ModalBg, innerW);
-                break;
-
-            case ModalKind.MountApps:
-                var apps = _engine.GetAppSummaries();
-                var mounted = _mountLocalRow?.MountedApps ?? _mountRemoteRow?.MountedApps ?? new HashSet<string>();
-                buf.WriteText(mx + 2, my + 1, T("Space/Enter: toggle mount    Esc: close", "空格/回车：勾选或取消    Esc：关闭"), CellStyle.Dim, innerW);
-                for (int i = 0; i < apps.Count && my + 3 + i < my + mh - 1; i++)
+            case ModalKind.McpActions:
+                var entries = BuildMcpActionEntries();
+                buf.WriteText(mx + 2, my + 1, T("↑↓ Select   Enter Toggle / Run   Esc Close", "↑↓ 选择   回车 勾选 / 执行   Esc 关闭"), CellStyle.Dim, innerW);
+                int maxVis = mh - 4;
+                int offset = Math.Max(0, _modalSelection - maxVis + 1);
+                for (int i = 0; i < maxVis && offset + i < entries.Count; i++)
                 {
-                    var a = apps[i];
-                    bool isMounted = mounted.Contains(a.Id);
-                    bool sel = i == _modalSelection;
+                    int idx = offset + i;
+                    var e = entries[idx];
+                    bool sel = idx == _modalSelection;
                     if (sel) buf.FillRect(mx + 1, my + 3 + i, mw - 2, 1, CellStyle.ModalSelected);
-                    var chk = isMounted ? "[x]" : "[ ]";
-                    var tag = a.HasHotReloadGateway ? T("⚡hot-reload", "⚡热加载") : T("config-file", "配置文件");
-                    var inst = a.Installed ? T("installed", "已安装") : T("not found", "未安装");
-                    var line = $"{chk} {a.Name,-18} ({inst})  {tag}";
-                    buf.WriteText(mx + 2, my + 3 + i, line, sel ? CellStyle.ModalSelected : isMounted ? CellStyle.BoldGreen : CellStyle.ModalBg, innerW);
+                    var prefix = e.Kind == "app" ? (e.Checked ? "[x] " : "[ ] ") : "    ";
+                    var style = sel ? CellStyle.ModalSelected : e.Checked ? CellStyle.BoldGreen : e.Kind == "act" ? CellStyle.Cyan : CellStyle.ModalBg;
+                    buf.WriteText(mx + 2, my + 3 + i, prefix + e.Label, style, innerW);
                 }
                 break;
 
@@ -1274,7 +1147,7 @@ public sealed class EmcpTui
             case ModalKind.AddMcp:
             case ModalKind.AddPeer:
             case ModalKind.ConnectNetwork:
-                buf.WriteText(mx + 2, my + 1, T("Tab/↑↓: next field   Enter: submit   Esc: cancel", "Tab/↑↓：切换输入框   回车：提交   Esc：取消"), CellStyle.Dim, innerW);
+                buf.WriteText(mx + 2, my + 1, T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   回车 提交   Esc 取消"), CellStyle.Dim, innerW);
                 for (int i = 0; i < _formFields.Count; i++)
                 {
                     int fy = my + 3 + i * 2;

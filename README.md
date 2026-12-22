@@ -25,8 +25,8 @@ It also **interoperates with the MCP Share plugin in EasyTier-With-Extension** �
   Built-in hot-reload support for Claude Code, Codex, and Antigravity lets you use newly mounted tools in your active session immediately.
 - **Standalone & Desktop-Interoperable**
   Ships as a single self-contained binary with zero runtime dependencies, while staying fully compatible with EasyTier-With-Extension's MCP Share plugin.
-- **Interactive TUI + Headless Daemon**
-  Run `emcp` for the interactive terminal interface, or `emcp daemon` to keep sharing in the background on servers and SSH sessions.
+- **Interactive TUI + Headless Daemon + Auto-Update**
+  Run `emcp` for the interactive terminal interface, `emcp daemon` for servers and SSH sessions, and `emcp update` (or update directly inside the TUI) to stay on the latest release automatically.
 
 ---
 
@@ -52,22 +52,20 @@ emcp
 |---|---|
 | `emcp` | Open the interactive TUI (auto-detects EN / ZH; use `--lang en` or `--lang zh` to override) |
 | `emcp daemon` | Run in headless background mode (for servers / SSH / tmux) |
+| `emcp update` | Check and install the latest release |
 | `emcp status` | Show detected AI tools, local MCPs, and network status |
 | `emcp list` | List all local MCP servers |
 | `emcp --help` | Show full usage help |
 
 ---
 
-## Keybindings
+## Controls
 
 | Key | Action |
 |---|---|
-| `1`–`3` / `Tab` | Switch views (MCPs / Network / System) |
-| `↑` `↓` / `j` `k` | Navigate items |
-| `←` `→` / `f` | Filter MCPs by device |
-| `Enter` / `Space` | Mount or unmount for selected AI tools |
-| `a` | Add a local MCP server or a direct peer IP |
-| `p` / `i` | Probe MCP status / Inspect tool list |
-| `n` / `s` | Connect or stop an EasyTier network |
-| `r` | Refresh lists and peers |
-| `?` / `q` | Help / Quit |
+| `↑` `↓` | Move selection |
+| `←` `→` / `Tab` | Switch views (MCPs / Network / System) |
+| `Enter` | Open action / mount menu, or run selected action |
+| `a` | Add a local MCP server or a direct peer |
+| `Esc` | Close popup |
+| `Ctrl+C` | Exit |
