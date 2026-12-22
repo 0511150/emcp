@@ -1,32 +1,73 @@
-# emcp — A TUI for MCP sharing
+# emcp
 
-**emcp** 是一个独立的跨平台终端（TUI / CLI）MCP 共享工具，支持在无桌面环境的服务器、SSH 会话与日常终端中统一管理、热加载并跨设备共享 MCP / CLI / Shell；同时与 **EasyTier-With-Extension** 的 `mcp-share` 插件 100% 协议互通（统一端口 65000 `PortGateway` + `host.discovery` + `CatalogProtocol v2` + 服务端口段 65001–65535）。
+> **A TUI for MCP sharing** — 在终端里统一管理、热加载并跨设备共享你的 MCP 工具。
 
-## 特性
+**emcp** 是一款独立的跨平台命令行（TUI）软件，让你在一个终端界面里集中管理本机所有 AI 工具的 MCP 配置，并通过组网在多台电脑与服务器之间一键共享 MCP、命令行工具和终端。
 
-- **独立软件 + 插件互通**：无需启动 EasyTier-With-Extension 桌面客户端即可独立运行（支持直接拉起 `easytier-core`、自动发现已有 EasyTier/TUN 虚拟网卡，或手动添加对端 IP）；同时也完全兼容桌面版 `EasyTier-With-Extension` 的 `mcp-share` 插件，可双向发现并互相挂载 MCP、命令行工具与 Full Shell Access。
-- **针对 CLI 环境的 MCP 热加载网关（`use-unlisted-tools-here`）**：
-  - **Claude Code CLI**（`~/.claude.json` + `~/.claude/settings.json` + 项目级 `.mcp.json` 识别）：桌面版 `McpShare` 仅写配置文件；`emcp` 为 Claude Code CLI 新增了本地回环热加载网关（`compatTools: true`：`search_unlisted_tools` / `describe_unlisted_tool` / `call_unlisted_tool` + `notifications/tools/list_changed` + 双写原生配置 + 水位线自动清理），解决 Claude Code CLI 启动时缓存工具列表、未重启无法看到新挂载 MCP 的痛点。
-  - **Codex CLI / App**（`~/.codex/config.toml`）：终端下的 Codex CLI 通常没有桌面版的 `app-server-control.sock`，因此通过 `use-unlisted-tools-here`（`compatTools: true` + `notifications/tools/list_changed`）实现免重启热加载；若检测到桌面控制 Socket 仍会自动触发 `config/mcpServer/reload`。
-  - **Antigravity CLI**（`~/.gemini/config/mcp_config.json` / `agy mcp add`）：原生支持 `notifications/tools/list_changed` 懒加载刷新，自动双写并在会话切换后清理临时后端。
-  - **更多 CLI 客户端**：Gemini CLI（`~/.gemini/settings.json`，自动写入 `trust: true`）、OpenCode、Kimi Code、MiniMax Code、Grok Build、DeepSeek Harness。
-- **键盘优先的 TUI 与无头守护模式**：
-  - `emcp` — 打开交互式 TUI（5 个标签页：Local MCPs / Remote Peers / Hot-Reload / Network / Logs & Config）
-  - `emcp daemon` — 无头守护模式（适合 Linux 服务器 / SSH / tmux / systemd）
-  - `emcp status [--json]` / `emcp list [--json]` — 快速查看状态与 MCP 列表
-  - `emcp test-gateways` — 对本机三端热加载网关执行真实 MCP JSON-RPC `initialize` + `tools/list` 自检
-  - `emcp --stdio-bridge <url> [--header "K: V"]` — 供仅支持 stdio 的客户端连接 HTTP MCP
+同时，emcp **支持与 EasyTier-With-Extension 的 MCP 共享插件互通**——无论是终端对终端，还是无桌面 Linux 服务器与 Windows / macOS 桌面客户端之间，都可以直接发现并互相挂载工具。
 
-## 快捷键
+---
+
+## 核心功能
+
+- **多端 AI 工具统一管理**
+  自动识别并集中管理本机的 **Claude Code、Codex、Antigravity、Gemini CLI、OpenCode、Kimi Code、MiniMax Code、Grok Build、DeepSeek Harness**，勾选即可完成写入或移除，告别手动改配置文件。
+- **跨设备一键共享与挂载**
+  在一台设备上配好的 MCP、命令行工具或本机 Shell，组网内的其他设备可直接发现并挂载使用，无需重复安装环境。
+- **热加载，免重启生效**
+  为 Claude Code、Codex、Antigravity 等命令行工具提供热加载支持，新挂载的工具在当前对话中即可直接使用，不必中断会话重启。
+- **独立软件，也与桌面插件互通**
+  不依赖桌面界面，可在 Windows、macOS、Linux 终端和 SSH 服务器上独立运行；也完全兼容 EasyTier-With-Extension 桌面端的 MCP 共享插件。
+- **交互界面 + 后台常驻**
+  日常使用输入 `emcp` 打开交互式 TUI；在服务器上可用 `emcp daemon` 后台运行，随时提供共享服务。
+
+---
+
+## 快速安装
+
+需要先安装 [.NET 10 SDK](https://dotnet.microsoft.com/download)。
+
+**Windows (PowerShell)**
+
+```powershell
+git clone https://github.com/0511150/emcp.git
+cd emcp
+.\scripts\install-emcp.ps1
+```
+
+**Linux / macOS**
+
+```bash
+git clone https://github.com/0511150/emcp.git
+cd emcp
+bash ./scripts/install-emcp.sh
+```
+
+安装完成后，重新打开终端，输入 `emcp` 即可启动。
+
+---
+
+## 常用命令
+
+| 命令 | 说明 |
+|---|---|
+| `emcp` | 打开交互式 TUI 界面 |
+| `emcp daemon` | 无界面后台模式（适合 Linux 服务器 / SSH / tmux 常驻） |
+| `emcp status` | 查看已识别的 AI 工具、本机 MCP 与组网状态 |
+| `emcp list` | 列出当前所有本机 MCP |
+| `emcp --help` | 查看完整帮助 |
+
+---
+
+## 界面快捷键
 
 | 按键 | 功能 |
 |---|---|
-| `1`–`5` / `Tab` | 切换标签页（Local / Remote / Hot-Reload / Network / Logs） |
-| `↑` `↓` / `j` `k` | 上下选择 |
-| `Enter` / `Space` | 打开挂载弹窗（勾选/取消 AI CLI，支持热加载） |
-| `a` | 添加本机 MCP（Local 页）或添加直连对端 IP（Remote/Network 页） |
-| `p` / `i` | 探测 MCP 工具与延迟 / 查看工具详情 |
-| `g` / `t` / `x` | 注册热加载网关 / 执行 JSON-RPC 自检 / 触发 Codex 控制 Socket 重载 |
-| `n` / `s` / `t` | 启动独立 EasyTier 组网 / 停止组网 / 切换网络信任状态 |
-| `r` | 刷新配置、节点与目录 |
+| `1`–`5` / `Tab` | 切换页面（本机 MCP / 远端设备 / 热加载 / 组网 / 日志与设置） |
+| `↑` `↓` / `j` `k` | 上下移动 |
+| `Enter` / `Space` | 挂载或取消挂载到指定 AI 工具 |
+| `a` | 添加本机 MCP 或添加对端 IP |
+| `p` / `i` | 检测 MCP 可用性 / 查看工具列表 |
+| `n` / `s` | 连接或断开 EasyTier 组网 |
+| `r` | 刷新列表 |
 | `?` / `q` | 帮助 / 退出 |
