@@ -243,13 +243,13 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         var corePath = EasyTierCorePath;
         if (string.IsNullOrEmpty(corePath))
         {
-            return Task.FromResult((false, "未找到 easytier-core（请安装到 PATH 或 ~/.emcp/bin/）"));
+            return Task.FromResult((false, "easytier-core not found (install it to PATH or ~/.emcp/bin/)"));
         }
 
         var id = string.IsNullOrWhiteSpace(config.Id) ? $"emcp-{config.Name}" : config.Id;
         if (_managedCores.ContainsKey(id))
         {
-            return Task.FromResult((true, $"网络 {config.Name} 已在运行中"));
+            return Task.FromResult((true, $"Network '{config.Name}' is already running"));
         }
 
         var args = new List<string>
@@ -288,18 +288,18 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             foreach (var a in args) psi.ArgumentList.Add(a);
 
             var proc = Process.Start(psi);
-            if (proc is null) return Task.FromResult((false, "无法启动 easytier-core 进程"));
+            if (proc is null) return Task.FromResult((false, "Failed to start easytier-core process"));
 
             var managed = new ManagedCoreProcess(id, config, proc);
             _managedCores[id] = managed;
             _ = Task.Run(() => DrainOutputAsync(managed));
-            _log($"[easytier] 已启动网络 \"{config.Name}\" (PID {proc.Id})");
+            _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id})");
             RefreshSnapshot();
-            return Task.FromResult((true, $"已启动 easytier-core (PID {proc.Id})，等待分配虚拟 IP…"));
+            return Task.FromResult((true, $"Started easytier-core (PID {proc.Id}), waiting for virtual IP..."));
         }
         catch (Exception ex)
         {
-            return Task.FromResult((false, $"启动 easytier-core 失败：{ex.Message}"));
+            return Task.FromResult((false, $"Failed to start easytier-core: {ex.Message}"));
         }
     }
 
@@ -307,7 +307,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     {
         if (!_managedCores.TryRemove(id, out var managed)) return Task.FromResult(false);
         managed.Dispose();
-        _log($"[easytier] 已停止网络 \"{managed.Config.Name}\"");
+        _log($"[easytier] Stopped network \"{managed.Config.Name}\"");
         RefreshSnapshot();
         return Task.FromResult(true);
     }

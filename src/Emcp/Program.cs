@@ -15,7 +15,7 @@ internal static class Program
     internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
     {
         if (!isLinux)
-            return "emcp 仅支持 Linux。Windows / macOS 请直接使用 EasyTier-With-Extension 桌面端的 MCP 共享插件。";
+            return "emcp only supports Linux. On Windows or macOS, please use the built-in MCP Share plugin in EasyTier-With-Extension Desktop.";
 
         try
         {
@@ -28,7 +28,7 @@ internal static class Program
                 if (name.Contains("EasyTierClient", StringComparison.OrdinalIgnoreCase)
                     || name.Contains("easytier-with-extension", StringComparison.OrdinalIgnoreCase))
                 {
-                    return "检测到本机正在运行 EasyTier-With-Extension 桌面端。禁止在运行桌面端的设备上使用 emcp，请直接使用桌面端内置的 MCP 共享插件。";
+                    return "EasyTier-With-Extension Desktop is running on this machine. emcp cannot run alongside the desktop client; please use its built-in MCP Share plugin instead.";
                 }
             }
         }
