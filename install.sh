@@ -51,20 +51,23 @@ if [ -n "$mcp_plugin_dir" ]; then
 fi
 
 mcp_plugin_running=0
-if command -v pgrep >/dev/null 2>&1; then
-  if pgrep -fi '(^|/)McpShare($|\.)' >/dev/null 2>&1; then
-    mcp_plugin_running=1
-  fi
-elif [ -d /proc ]; then
-  for comm in /proc/[0-9]*/comm; do
-    [ -r "$comm" ] || continue
-    case "$(cat "$comm" 2>/dev/null || true)" in
-      McpShare|mcp-share)
+if [ -d /proc ]; then
+  for cmdf in /proc/[0-9]*/cmdline; do
+    [ -r "$cmdf" ] || continue
+    _pid="$(basename "$(dirname "$cmdf")")"
+    [ "$_pid" = "$$" ] && continue
+    _cmd="$(tr '\0' ' ' < "$cmdf" 2>/dev/null || true)"
+    case "$_cmd" in
+      *McpShare.dll*|*/McpShare\ *|*/McpShare|*/plugins/mcp-share/*|McpShare|mcp-share)
         mcp_plugin_running=1
         break
         ;;
     esac
   done
+elif command -v pgrep >/dev/null 2>&1; then
+  if pgrep -fi 'McpShare\.dll|/plugins/mcp-share/|(^|/)McpShare($|[[:space:]])' >/dev/null 2>&1; then
+    mcp_plugin_running=1
+  fi
 fi
 
 if [ "$mcp_plugin_running" -eq 1 ]; then

@@ -471,7 +471,7 @@ public sealed class EmcpTests
         var content = File.ReadAllText(scriptPath);
         Assert.DoesNotContain("\r\n", content);
         Assert.Contains("musl", content);
-        Assert.Contains("/proc/[0-9]*/comm", content);
+        Assert.Contains("/proc/[0-9]*/cmdline", content);
         Assert.Contains("ca-certificates", content);
         Assert.Contains("libstdc++6", content);
         Assert.Contains("trap cleanup EXIT", content);
@@ -552,10 +552,24 @@ public sealed class EmcpTests
         Assert.NotNull(withInstalledPlugin);
         Assert.Contains("mcp-share", withInstalledPlugin, StringComparison.OrdinalIgnoreCase);
 
-        // 正在运行 McpShare 插件进程时禁止运行
+        // 正在运行 McpShare 插件进程（包括 Linux 下 host-dotnet 启动的 `dotnet .../McpShare.dll`）时禁止运行
         var withRunningPlugin = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "McpShare"], [emptyPlugins]);
         Assert.NotNull(withRunningPlugin);
         Assert.Contains("McpShare", withRunningPlugin, StringComparison.OrdinalIgnoreCase);
+
+        var withDotnetMcpShare = Emcp.Program.CheckEnvironment(
+            isLinux: true,
+            () => ["dotnet /home/user/.config/Easytier_With_Extension/plugins/mcp-share/McpShare.dll --data-dir /tmp/d"],
+            [emptyPlugins]);
+        Assert.NotNull(withDotnetMcpShare);
+        Assert.Contains("McpShare", withDotnetMcpShare, StringComparison.OrdinalIgnoreCase);
+
+        // 其他普通 dotnet 进程与 emcp 本身不应误报
+        var withOtherDotnet = Emcp.Program.CheckEnvironment(
+            isLinux: true,
+            () => ["dotnet /opt/other/MyApp.dll", "/home/user/.local/bin/emcp"],
+            [emptyPlugins]);
+        Assert.Null(withOtherDotnet);
     }
 
     [Fact]

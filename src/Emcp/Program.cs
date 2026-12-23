@@ -11,7 +11,83 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.33";
+    public const string AppVersion = "1.0.34";
+
+    internal static bool IsMcpShareProcessCommand(string? processNameOrCmdline)
+    {
+        if (string.IsNullOrWhiteSpace(processNameOrCmdline)) return false;
+        var s = processNameOrCmdline.Trim();
+        if (s.Equals("McpShare", StringComparison.OrdinalIgnoreCase)
+            || s.Equals("mcp-share", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        // host-dotnet 插件在 Linux 下的 ProcessName 是 "dotnet"，需要通过 /proc/<pid>/cmdline 匹配 McpShare.dll 或独立 McpShare 进程
+        if (s.Contains("McpShare.dll", StringComparison.OrdinalIgnoreCase)
+            || s.Contains("/McpShare ", StringComparison.OrdinalIgnoreCase)
+            || s.EndsWith("/McpShare", StringComparison.OrdinalIgnoreCase)
+            || s.Contains("/plugins/mcp-share/", StringComparison.OrdinalIgnoreCase)
+            || s.Contains("\\plugins\\mcp-share\\", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+        return false;
+    }
+
+    private static IEnumerable<string> EnumerateRunningProcessCommands()
+    {
+        var selfPid = Environment.ProcessId;
+        var results = new List<string>();
+        if (OperatingSystem.IsLinux() && Directory.Exists("/proc"))
+        {
+            try
+            {
+                foreach (var dir in Directory.GetDirectories("/proc"))
+                {
+                    if (!int.TryParse(Path.GetFileName(dir), out var pid) || pid == selfPid) continue;
+                    try
+                    {
+                        var cmdlinePath = Path.Combine(dir, "cmdline");
+                        if (File.Exists(cmdlinePath))
+                        {
+                            var raw = File.ReadAllText(cmdlinePath);
+                            if (!string.IsNullOrEmpty(raw))
+                            {
+                                results.Add(raw.Replace('\0', ' ').Trim());
+                                continue;
+                            }
+                        }
+                        var commPath = Path.Combine(dir, "comm");
+                        if (File.Exists(commPath))
+                        {
+                            var comm = File.ReadAllText(commPath).Trim();
+                            if (!string.IsNullOrEmpty(comm)) results.Add(comm);
+                        }
+                    }
+                    catch
+                    {
+                    }
+                }
+                return results;
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                if (p.Id == selfPid) continue;
+                results.Add(p.ProcessName);
+            }
+            catch
+            {
+            }
+        }
+        return results;
+    }
 
     internal static string? FindInstalledMcpSharePlugin(IEnumerable<string>? pluginRoots = null)
     {
@@ -85,14 +161,10 @@ internal static class Program
 
         try
         {
-            var names = runningProcessNames?.Invoke() ?? Process.GetProcesses().Select(p =>
+            var commands = runningProcessNames?.Invoke() ?? EnumerateRunningProcessCommands();
+            foreach (var cmd in commands)
             {
-                try { return p.ProcessName; } catch { return string.Empty; }
-            });
-            foreach (var name in names)
-            {
-                if (name.Equals("McpShare", StringComparison.OrdinalIgnoreCase)
-                    || name.Equals("mcp-share", StringComparison.OrdinalIgnoreCase))
+                if (IsMcpShareProcessCommand(cmd))
                 {
                     return EmcpLang.T(
                         "The MCP Share plugin (McpShare) is currently running on this machine. emcp conflicts with the MCP Share plugin; please stop and uninstall the MCP Share plugin before using emcp.",
