@@ -11,7 +11,7 @@
 同时，emcp **支持与 EasyTier-With-Extension 的 MCP 共享插件互通**——无桌面 Linux 服务器运行 emcp，桌面电脑运行 EasyTier-With-Extension，两端可直接互相发现并挂载工具。
 
 > [!IMPORTANT]
-> **仅支持 Linux（`x86_64` / `arm64`）**，不支持 Windows 与 macOS，且**禁止在运行 EasyTier-With-Extension 桌面端的设备上安装**。桌面端请直接使用 EasyTier-With-Extension 内置的 MCP 共享插件。
+> **仅支持 Linux（`x86_64` / `arm64`）**，不支持 Windows 与 macOS。**emcp** 不与 **EasyTier-With-Extension** 本身冲突，但会与 **MCP 共享（管理）插件（`mcp-share`）**冲突——如已安装该插件，需先卸载后再使用 **emcp**。
 
 ---
 

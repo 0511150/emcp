@@ -11,14 +11,77 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.32";
+    public const string AppVersion = "1.0.33";
 
-    internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
+    internal static string? FindInstalledMcpSharePlugin(IEnumerable<string>? pluginRoots = null)
+    {
+        IEnumerable<string> roots = pluginRoots ?? GetDefaultEasyTierPluginRoots();
+        foreach (var root in roots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+            try
+            {
+                foreach (var dir in Directory.GetDirectories(root))
+                {
+                    var name = Path.GetFileName(dir);
+                    if (string.IsNullOrEmpty(name) || name.StartsWith('.')) continue;
+
+                    var manifestPath = Path.Combine(dir, "manifest.json");
+                    if (File.Exists(manifestPath))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(File.ReadAllText(manifestPath));
+                            if (doc.RootElement.TryGetProperty("id", out var idProp)
+                                && string.Equals(idProp.GetString(), "mcp-share", StringComparison.OrdinalIgnoreCase))
+                            {
+                                return dir;
+                            }
+                        }
+                        catch
+                        {
+                        }
+                    }
+
+                    if (string.Equals(name, "mcp-share", StringComparison.OrdinalIgnoreCase)
+                        || File.Exists(Path.Combine(dir, "McpShare.dll")))
+                    {
+                        return dir;
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+        return null;
+    }
+
+    private static IEnumerable<string> GetDefaultEasyTierPluginRoots()
+    {
+        var userRoot = EasyTierExt.Contracts.Models.AppDataPaths.GetDefaultRoot();
+        yield return Path.Combine(userRoot, "plugins");
+        yield return "/opt/easytier-with-extension/plugins";
+    }
+
+    internal static string? CheckEnvironment(
+        bool isLinux,
+        Func<IEnumerable<string>>? runningProcessNames = null,
+        IEnumerable<string>? pluginRoots = null)
     {
         if (!isLinux)
             return EmcpLang.T(
-                "emcp only supports Linux. On Windows or macOS, please use the built-in MCP Share plugin in EasyTier-With-Extension Desktop.",
-                "emcp 仅支持 Linux。Windows 与 macOS 请直接使用 EasyTier-With-Extension 桌面端内置的 MCP 共享插件。");
+                "emcp only supports Linux. On Windows or macOS, please use the MCP Share plugin in EasyTier-With-Extension Desktop.",
+                "emcp 仅支持 Linux。Windows 与 macOS 请直接使用 EasyTier-With-Extension 桌面端的 MCP 共享插件。");
+
+        // 不与 EasyTier-With-Extension 本身冲突，仅与 MCP 管理插件（mcp-share）冲突
+        var installedPluginDir = FindInstalledMcpSharePlugin(pluginRoots);
+        if (installedPluginDir is not null)
+        {
+            return EmcpLang.T(
+                $"The MCP Share plugin (mcp-share) is installed in EasyTier-With-Extension ({installedPluginDir}). emcp conflicts with the MCP Share plugin; please uninstall the MCP Share plugin before using emcp.",
+                $"检测到 EasyTier-With-Extension 已安装 MCP 管理插件（mcp-share：{installedPluginDir}）。emcp 与 MCP 管理插件冲突，请先删除/卸载 MCP 管理插件后再使用 emcp。");
+        }
 
         try
         {
@@ -28,12 +91,12 @@ internal static class Program
             });
             foreach (var name in names)
             {
-                if (name.Contains("EasyTierClient", StringComparison.OrdinalIgnoreCase)
-                    || name.Contains("easytier-with-extension", StringComparison.OrdinalIgnoreCase))
+                if (name.Equals("McpShare", StringComparison.OrdinalIgnoreCase)
+                    || name.Equals("mcp-share", StringComparison.OrdinalIgnoreCase))
                 {
                     return EmcpLang.T(
-                        "EasyTier-With-Extension Desktop is running on this machine. emcp cannot run alongside the desktop client; please use its built-in MCP Share plugin instead.",
-                        "检测到本机正在运行 EasyTier-With-Extension 桌面端，禁止同时运行 emcp，请直接使用桌面端内置的 MCP 共享插件。");
+                        "The MCP Share plugin (McpShare) is currently running on this machine. emcp conflicts with the MCP Share plugin; please stop and uninstall the MCP Share plugin before using emcp.",
+                        "检测到本机正在运行 MCP 管理插件（McpShare）。emcp 与 MCP 管理插件冲突，请先停止并删除/卸载 MCP 管理插件后再使用 emcp。");
                 }
             }
         }

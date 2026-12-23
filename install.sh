@@ -20,35 +20,56 @@ if (command -v ldd >/dev/null 2>&1 && ldd --version 2>&1 | grep -qi musl) \
   exit 1
 fi
 
-# 3. Block installation when EasyTier-With-Extension Desktop is running or installed
-desktop_running=0
+# 3. Allow EasyTier-With-Extension itself, but block when the MCP Share plugin (mcp-share) is installed or running
+mcp_plugin_dir=""
+_xdg_cfg="${XDG_CONFIG_HOME:-}"
+case "$_xdg_cfg" in
+  /*) ;;
+  *) _xdg_cfg="${HOME:-}/.config" ;;
+esac
+
+for _plugins_root in "${_xdg_cfg}/Easytier_With_Extension/plugins" "/opt/easytier-with-extension/plugins"; do
+  [ -d "$_plugins_root" ] || continue
+  for _dir in "$_plugins_root"/*; do
+    [ -d "$_dir" ] || continue
+    _base="$(basename "$_dir")"
+    case "$_base" in
+      .*) continue ;;
+    esac
+    if [ "$_base" = "mcp-share" ] || [ -f "$_dir/McpShare.dll" ] \
+      || { [ -f "$_dir/manifest.json" ] && grep -qi '"id"[[:space:]]*:[[:space:]]*"mcp-share"' "$_dir/manifest.json"; }; then
+      mcp_plugin_dir="$_dir"
+      break 2
+    fi
+  done
+done
+
+if [ -n "$mcp_plugin_dir" ]; then
+  echo "Error: The MCP Share plugin (mcp-share) is installed in EasyTier-With-Extension (${mcp_plugin_dir})." >&2
+  echo "emcp conflicts with the MCP Share plugin. Please uninstall the MCP Share plugin before installing or using emcp." >&2
+  exit 1
+fi
+
+mcp_plugin_running=0
 if command -v pgrep >/dev/null 2>&1; then
-  if pgrep -fi 'EasyTierClient|easytier-with-extension' >/dev/null 2>&1; then
-    desktop_running=1
+  if pgrep -fi '(^|/)McpShare($|\.)' >/dev/null 2>&1; then
+    mcp_plugin_running=1
   fi
 elif [ -d /proc ]; then
   for comm in /proc/[0-9]*/comm; do
     [ -r "$comm" ] || continue
     case "$(cat "$comm" 2>/dev/null || true)" in
-      *EasyTierClient*|*easytier-with-extension*)
-        desktop_running=1
+      McpShare|mcp-share)
+        mcp_plugin_running=1
         break
         ;;
     esac
   done
 fi
 
-if [ "$desktop_running" -eq 1 ]; then
-  echo "Error: EasyTier-With-Extension Desktop is running on this machine. Installing emcp is not allowed." >&2
-  echo "Please use the built-in MCP Share plugin inside EasyTier-With-Extension Desktop instead." >&2
-  exit 1
-fi
-
-if [ -d "/opt/easytier-with-extension" ] \
-  || [ -f "/usr/share/applications/easytier-with-extension.desktop" ] \
-  || { [ -n "${HOME:-}" ] && [ -f "${HOME}/.local/share/applications/easytier-with-extension.desktop" ]; }; then
-  echo "Error: EasyTier-With-Extension Desktop is installed on this machine. Installing emcp is not allowed." >&2
-  echo "Please use the built-in MCP Share plugin inside EasyTier-With-Extension Desktop instead." >&2
+if [ "$mcp_plugin_running" -eq 1 ]; then
+  echo "Error: The MCP Share plugin (McpShare) is currently running on this machine." >&2
+  echo "emcp conflicts with the MCP Share plugin. Please stop and uninstall the MCP Share plugin before installing or using emcp." >&2
   exit 1
 fi
 

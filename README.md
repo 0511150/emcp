@@ -11,7 +11,7 @@ English | [简体中文](README.zh-CN.md)
 It also **interoperates with the MCP Share plugin in EasyTier-With-Extension** — run **emcp** on headless Linux servers and EasyTier-With-Extension on your Windows, macOS, or Linux desktop, and mount tools in both directions seamlessly.
 
 > [!IMPORTANT]
-> **Linux only (`x86_64` / `arm64`).** Windows and macOS are not supported, and installing **emcp** on machines running the **EasyTier-With-Extension** desktop client is not allowed. On desktop machines, use the built-in MCP Share plugin inside EasyTier-With-Extension instead.
+> **Linux only (`x86_64` / `arm64`).** Windows and macOS are not supported. **emcp** can coexist with **EasyTier-With-Extension**, but it conflicts with the **MCP Share** plugin (`mcp-share`) — if the MCP Share plugin is installed, you must uninstall it first before using **emcp**.
 
 ---
 

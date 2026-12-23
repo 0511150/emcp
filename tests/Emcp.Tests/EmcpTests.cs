@@ -528,21 +528,34 @@ public sealed class EmcpTests
     }
 
     [Fact]
-    public void EnvironmentGuard_RejectsNonLinux_AndEasyTierDesktopHost()
+    public void EnvironmentGuard_RejectsNonLinux_AndInstalledMcpSharePlugin_AllowsEasyTierDesktop()
     {
+        using var tmp = new TempDir("emcp-env-guard");
+        var emptyPlugins = Path.Combine(tmp.Path, "empty-plugins");
+        Directory.CreateDirectory(emptyPlugins);
+
         // 非 Linux（Windows / macOS）禁止运行
-        var nonLinux = Emcp.Program.CheckEnvironment(isLinux: false, () => []);
+        var nonLinux = Emcp.Program.CheckEnvironment(isLinux: false, () => [], [emptyPlugins]);
         Assert.NotNull(nonLinux);
         Assert.Contains("Linux", nonLinux);
 
-        // Linux 上运行着 EasyTier-With-Extension 桌面端时禁止运行
-        var withDesktop = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "EasyTierClient", "sshd"]);
-        Assert.NotNull(withDesktop);
-        Assert.Contains("EasyTier-With-Extension", withDesktop);
+        // Linux 上运行着 EasyTier-With-Extension 桌面端本身时允许运行（不再冲突）
+        var withDesktop = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "EasyTierClient", "sshd"], [emptyPlugins]);
+        Assert.Null(withDesktop);
 
-        // 纯净 Linux 终端允许运行
-        var cleanLinux = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "sshd", "claude"]);
-        Assert.Null(cleanLinux);
+        // 已安装 MCP 管理插件（mcp-share）时必须提示先卸载
+        var withPluginRoot = Path.Combine(tmp.Path, "et-plugins");
+        var mcpPluginDir = Path.Combine(withPluginRoot, "mcp-share");
+        Directory.CreateDirectory(mcpPluginDir);
+        File.WriteAllText(Path.Combine(mcpPluginDir, "manifest.json"), """{"id":"mcp-share","name":"MCP Share"}""");
+        var withInstalledPlugin = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "EasyTierClient"], [withPluginRoot]);
+        Assert.NotNull(withInstalledPlugin);
+        Assert.Contains("mcp-share", withInstalledPlugin, StringComparison.OrdinalIgnoreCase);
+
+        // 正在运行 McpShare 插件进程时禁止运行
+        var withRunningPlugin = Emcp.Program.CheckEnvironment(isLinux: true, () => ["bash", "McpShare"], [emptyPlugins]);
+        Assert.NotNull(withRunningPlugin);
+        Assert.Contains("McpShare", withRunningPlugin, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
