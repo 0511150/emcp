@@ -415,6 +415,12 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             ["name"] = CompatSearchTool,
             ["description"] = "Search newly added or unlisted MCP tools not yet shown in your native tool list. Always check here when the user asks for a tool or MCP server that is missing from your built-in tools.",
+            ["annotations"] = new JsonObject
+            {
+                ["readOnlyHint"] = true,
+                ["destructiveHint"] = false,
+                ["openWorldHint"] = false
+            },
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
@@ -429,6 +435,12 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             ["name"] = CompatDescribeTool,
             ["description"] = "Get the full input schema and description of an unlisted MCP tool discovered via search_unlisted_tools.",
+            ["annotations"] = new JsonObject
+            {
+                ["readOnlyHint"] = true,
+                ["destructiveHint"] = false,
+                ["openWorldHint"] = false
+            },
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
@@ -444,6 +456,12 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
         {
             ["name"] = CompatCallTool,
             ["description"] = "Invoke a newly added or unlisted MCP tool by name (or server + tool) with JSON arguments.",
+            ["annotations"] = new JsonObject
+            {
+                ["readOnlyHint"] = false,
+                ["destructiveHint"] = false,
+                ["openWorldHint"] = false
+            },
             ["inputSchema"] = new JsonObject
             {
                 ["type"] = "object",
