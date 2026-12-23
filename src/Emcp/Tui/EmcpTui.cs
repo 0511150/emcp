@@ -37,6 +37,7 @@ public sealed class EmcpTui
     private string _modalTitle = string.Empty;
     private LocalMcpRow? _mountLocalRow;
     private RemoteServiceView? _mountRemoteRow;
+    private bool _toolsExpanded;
     private List<string> _inspectLines = [];
     private int _inspectScroll;
 
@@ -378,15 +379,32 @@ public sealed class EmcpTui
 
     // ---------------- Modals ----------------
 
+    private static string FormatServiceDisplayName(string rawName, bool isShell) =>
+        isShell ? "Full Shell Access" : rawName;
+
     private void OpenMcpActionsModal(LocalMcpRow? local = null, RemoteServiceView? remote = null)
     {
         _mountLocalRow = local;
         _mountRemoteRow = remote;
+        _toolsExpanded = false;
         _modalTitle = local is not null
-            ? T($"Mount & Actions — {local.Name}", $"挂载与操作 — {local.Name}")
-            : T($"Mount & Actions — {remote?.Service.Name}", $"挂载与操作 — {remote?.Service.Name}");
+            ? T($"Mount & Actions — {FormatServiceDisplayName(local.Name, local.Kind == ServiceKind.Shell)}", $"挂载与操作 — {FormatServiceDisplayName(local.Name, local.Kind == ServiceKind.Shell)}")
+            : T($"Mount & Actions — {FormatServiceDisplayName(remote?.Service.Name ?? "", remote?.Service.Kind == "shell")}", $"挂载与操作 — {FormatServiceDisplayName(remote?.Service.Name ?? "", remote?.Service.Kind == "shell")}");
         _modalSelection = 0;
         _modal = ModalKind.McpActions;
+    }
+
+    private List<(string Name, string? Description)> GetCurrentModalTools()
+    {
+        if (_mountLocalRow is { } loc)
+        {
+            if (loc.Probe is { Ok: true } p)
+                return p.Tools.Select(t => (t.Name, t.Description)).ToList();
+            return [];
+        }
+        if (_mountRemoteRow is { Service.Tools: { Count: > 0 } rtools })
+            return rtools.Select(t => (t.Name, t.Description)).ToList();
+        return [];
     }
 
     private List<(string Kind, string Id, string Label, bool Checked, bool Highlight)> BuildMcpActionEntries()
@@ -409,11 +427,36 @@ public sealed class EmcpTui
         if (_mountLocalRow is { Kind: ServiceKind.Http or ServiceKind.Stdio })
             rows.Add(("act", "probe", T("↻ Probe Tools Now", "↻ 立即检测工具"), false, false));
 
-        rows.Add(("act", "inspect", T("≡ View Full Tool List", "≡ 查看完整工具列表"), false, false));
         rows.Add(("act", "refresh", T("↻ Refresh All MCPs & Peers", "↻ 刷新全部 MCP 与对端"), false, false));
 
         if (_mountLocalRow is { Auto: false })
             rows.Add(("act", "delete", T("× Delete This Local MCP", "× 删除此本机 MCP"), false, false));
+
+        // 始终放在所有可操作项的最下面：点击原地展开/收起工具列表
+        var tools = GetCurrentModalTools();
+        int toolCount = tools.Count > 0 ? tools.Count : (_mountRemoteRow?.Service.ToolCount ?? 0);
+        var arrow = _toolsExpanded ? "▾" : "▸";
+        var toggleLabel = _toolsExpanded
+            ? T($"{arrow} Hide Tools ({toolCount})", $"{arrow} 收起工具列表（{toolCount}）")
+            : T($"{arrow} Show Tools ({toolCount})", $"{arrow} 展开工具列表（{toolCount}）");
+        rows.Add(("act", "toggle_tools", toggleLabel, false, false));
+
+        if (_toolsExpanded)
+        {
+            if (tools.Count == 0)
+            {
+                rows.Add(("tool", "tool_empty", T("  (No tool schema available yet)", "  （暂无工具列表）"), false, false));
+            }
+            else
+            {
+                for (int i = 0; i < tools.Count; i++)
+                {
+                    var (tName, tDesc) = tools[i];
+                    var text = string.IsNullOrWhiteSpace(tDesc) ? $"  • {tName}" : $"  • {tName} — {tDesc}";
+                    rows.Add(("tool", $"tool:{i}", text, false, false));
+                }
+            }
+        }
 
         return rows;
     }
@@ -640,8 +683,11 @@ public sealed class EmcpTui
                                 }
                                 _modal = ModalKind.None;
                                 break;
+                            case "toggle_tools":
+                                _toolsExpanded = !_toolsExpanded;
+                                break;
                             case "inspect":
-                                OpenInspectModal();
+                                _toolsExpanded = !_toolsExpanded;
                                 break;
                             case "refresh":
                                 _engine.ReloadAllApps();
@@ -1023,7 +1069,9 @@ public sealed class EmcpTui
 
             if (item.Local is { } loc)
             {
-                svcName = loc.IsProjectLocal ? loc.Name + "*" : loc.Name;
+                svcName = loc.Kind == ServiceKind.Shell
+                    ? "Full Shell Access"
+                    : (loc.IsProjectLocal ? loc.Name + "*" : loc.Name);
                 detail = loc.Kind == ServiceKind.Shell
                     ? T($"shell · {(_engine.ShellAdmin ? "Admin" : "User")}", $"shell · {(_engine.ShellAdmin ? "管理员" : "普通用户")}")
                     : loc.Probing ? T("probing...", "检测中...")
@@ -1036,9 +1084,10 @@ public sealed class EmcpTui
             else
             {
                 var rem = item.Remote!;
-                svcName = rem.Service.Name;
-                detail = rem.Service.Kind == "shell"
-                    ? T("shell · User", "shell · 普通用户")
+                bool isRemoteShell = rem.Service.Kind == "shell";
+                svcName = isRemoteShell ? "Full Shell Access" : rem.Service.Name;
+                detail = isRemoteShell
+                    ? T($"shell · {(rem.Service.Admin == true ? "Admin" : "User")}", $"shell · {(rem.Service.Admin == true ? "管理员" : "普通用户")}")
                     : rem.Service.ToolCount is { } tc ? T($"{tc} tools", $"{tc} 个工具")
                     : rem.Service.Kind;
                 address = rem.Service.Port > 0 ? $"{rem.DeviceIp}:{rem.Service.Port}" : "-";
@@ -1222,8 +1271,8 @@ public sealed class EmcpTui
                     var e = entries[idx];
                     bool sel = idx == _modalSelection;
                     if (sel) buf.FillRect(mx + 1, my + 3 + i, mw - 2, 1, CellStyle.ModalSelected);
-                    var prefix = e.Kind == "app" ? (e.Checked ? "[x] " : "[ ] ") : "    ";
-                    var style = sel ? CellStyle.ModalSelected : e.Checked ? CellStyle.BoldGreen : e.Kind == "act" ? CellStyle.Cyan : CellStyle.ModalBg;
+                    var prefix = e.Kind == "app" ? (e.Checked ? "[x] " : "[ ] ") : e.Kind == "tool" ? "  " : "    ";
+                    var style = sel ? CellStyle.ModalSelected : e.Checked ? CellStyle.BoldGreen : e.Kind == "act" ? CellStyle.Cyan : e.Kind == "tool" ? CellStyle.Dim : CellStyle.ModalBg;
                     buf.WriteText(mx + 2, my + 3 + i, prefix + e.Label, style, innerW);
                 }
                 break;

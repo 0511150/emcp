@@ -162,6 +162,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         _files = new JsonFileStore(_dataDir, _lock, McpJson.Indented);
         _settings = _files.Load<EmcpSettings>("settings.json") ?? new EmcpSettings();
         _settings.Normalize();
+        // 默认不开启管理员权限，每次启动均为普通用户
+        _settings.Core.ShellAdmin = false;
         if (!EmcpLang.HasExplicitOverride && !string.IsNullOrWhiteSpace(_settings.Language))
             EmcpLang.SetLanguage(_settings.Language);
         _deviceId = LoadOrCreateDeviceId();
@@ -1603,6 +1605,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                     foreach (var s in cat.Services)
                     {
                         if (s.Kind == "cli" && !showRemoteCli) continue;
+                        // 过滤对端 AI 应用配置里回环挂载自身 Shell 后被二次导出的重复 HTTP 条目（如 full-shell-access-for-cli-gaming）
+                        if (s.Kind == "http" && IsReexportedShellEntry(s.Name)) continue;
                         var entryName = ServiceIds.FromName($"{s.Name}-{d.Name}");
                         var source = $"remote:{d.Id}/{s.Id}";
                         var mounted = _settings.Core.Bindings
@@ -1672,6 +1676,12 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     private static bool PathEquals(string? a, string? b) =>
         a is not null && b is not null && string.Equals(a, b, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    internal static bool IsReexportedShellEntry(string? name) =>
+        !string.IsNullOrWhiteSpace(name)
+        && (name.StartsWith(ShellAccess.EntryBaseName + "-", StringComparison.OrdinalIgnoreCase)
+            || name.Equals(ShellAccess.EntryBaseName, StringComparison.OrdinalIgnoreCase)
+            || name.StartsWith("full-shell-access-", StringComparison.OrdinalIgnoreCase));
 
     public async ValueTask DisposeAsync()
     {

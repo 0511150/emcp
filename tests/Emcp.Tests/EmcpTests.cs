@@ -731,5 +731,10 @@ public sealed class EmcpTests
         Assert.Contains("[ Private", editNetFrame);
         Assert.Contains("[ MacBookKiller", editNetFrame);
         EmcpLang.SetLanguage(null);
+
+        // Re-exported shell HTTP entries must be filtered out, and ShellAdmin always resets to false on startup
+        Assert.True(EmcpEngine.IsReexportedShellEntry("full-shell-access-for-cli-gaming"));
+        Assert.False(EmcpEngine.IsReexportedShellEntry("tripo"));
+        Assert.False(engine2.ShellAdmin);
     }
 }
