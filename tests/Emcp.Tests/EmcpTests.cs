@@ -258,7 +258,8 @@ public sealed class EmcpTests
             var lines = frame.ToPlainLines();
             Assert.Equal(28, lines.Length);
             Assert.Contains($"emcp — A TUI for MCP sharing  v{Emcp.Program.AppVersion}", lines[0]);
-            Assert.Contains("Virtual Net", lines[0]);
+            Assert.Contains("IP:", lines[0]);
+            Assert.DoesNotContain("Virtual Net", lines[0]);
             Assert.DoesNotContain("Peers:", lines[0]);
 
             var ansi = frame.BuildAnsiFrame();
@@ -305,9 +306,10 @@ public sealed class EmcpTests
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         Assert.Equal(TuiTab.Network, tui.CurrentTab);
 
-        // Network tab must show Virtual Net status (not Gateway Idle), include Connect EasyTier Network, and NOT Direct Peer IP
+        // Network tab must show IP: in header (not Virtual Net / Gateway Idle), include Connect EasyTier Network, and NOT Direct Peer IP
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Virtual Net", netFrame);
+        Assert.Contains("IP:", netFrame);
+        Assert.DoesNotContain("Virtual Net", netFrame);
         Assert.DoesNotContain("Gateway  ", netFrame);
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
@@ -712,6 +714,15 @@ public sealed class EmcpTests
         var tui = new EmcpTui(engine2) { CurrentTab = TuiTab.Network };
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Connect Home Lab (lan.05s.us)", netFrame);
+
+        // Selecting the saved network and pressing 'e' opens Edit EasyTier Network modal prefilled with its config
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('e', ConsoleKey.E, false, false, false));
+        var editNetFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Edit EasyTier Network — Home Lab", editNetFrame);
+        Assert.Contains("[ Home Lab", editNetFrame);
+        Assert.Contains("[ Private", editNetFrame);
+        Assert.Contains("[ MacBookKiller", editNetFrame);
         EmcpLang.SetLanguage(null);
     }
 }

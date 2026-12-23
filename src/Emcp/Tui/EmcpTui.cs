@@ -45,6 +45,8 @@ public sealed class EmcpTui
     private List<FormField> _formFields = [];
     private int _formFieldIndex;
     private int _formCursor;
+    private string? _editingNetworkId;
+    private string? _editingMcpOriginalName;
 
     private sealed record FormField(
         string Label,
@@ -196,6 +198,9 @@ public sealed class EmcpTui
             case ConsoleKey.A:
                 if (_tab == TuiTab.Mcps) OpenAddMcpModal();
                 else if (_tab == TuiTab.Network) OpenConnectNetworkModal();
+                return;
+            case ConsoleKey.E:
+                HandleEditHotkey();
                 return;
             case ConsoleKey.Enter:
             case ConsoleKey.Spacebar:
@@ -448,38 +453,49 @@ public sealed class EmcpTui
         return rows;
     }
 
-    private void OpenAddMcpModal()
+    private void OpenAddMcpModal(LocalMcpRow? existing = null)
     {
-        _modalTitle = T("Add Local MCP Server", "添加本机 MCP 服务");
+        _editingMcpOriginalName = existing?.Name;
+        _modalTitle = existing is not null
+            ? T($"Edit Local MCP — {existing.Name}", $"编辑本机 MCP — {existing.Name}")
+            : T("Add Local MCP Server", "添加本机 MCP 服务");
+        var targetVal = existing is null
+            ? ""
+            : existing.Definition.IsRemote
+                ? existing.Definition.Url ?? ""
+                : string.Join(" ", new[] { existing.Definition.Command ?? "" }.Concat(existing.Definition.Args ?? [])).Trim();
         _formFields =
         [
-            new(T("Name", "名称"), "", T("e.g. my-mcp", "例如 my-mcp")),
-            new(T("URL or Command", "地址或命令"), "", T("http://127.0.0.1:8080/mcp  or  npx -y ...", "http://127.0.0.1:8080/mcp 或 npx -y ..."))
+            new(T("Name", "名称"), existing?.Name ?? "", T("e.g. my-mcp", "例如 my-mcp")),
+            new(T("URL or Command", "地址或命令"), targetVal, T("http://127.0.0.1:8080/mcp  or  npx -y ...", "http://127.0.0.1:8080/mcp 或 npx -y ..."))
         ];
         _formFieldIndex = 0;
         _formCursor = _formFields[0].Value.Length;
         _modal = ModalKind.AddMcp;
     }
 
-    private void OpenConnectNetworkModal()
+    private void OpenConnectNetworkModal(EmcpNetworkConfig? existing = null)
     {
-        _modalTitle = T("Connect EasyTier Network", "连接 EasyTier 组网");
+        _editingNetworkId = existing?.Id;
+        _modalTitle = existing is not null
+            ? T($"Edit EasyTier Network — {existing.DisplayName}", $"编辑 EasyTier 组网 — {existing.DisplayName}")
+            : T("Connect EasyTier Network", "连接 EasyTier 组网");
         _formFields =
         [
-            new(T("Config Name (optional)", "配置名称（可选）"), "", T("e.g. Home Lab", "例如 家庭内网")),
-            new(T("Network Name", "网络名称"), "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
-            new(T("Network Secret", "网络密钥"), "", T("shared secret", "共享密钥")),
-            new(T("Hostname (optional)", "节点名（可选）"), "", _engine.DeviceName),
+            new(T("Config Name (optional)", "配置名称（可选）"), existing?.ConfigName ?? "", T("e.g. Home Lab", "例如 家庭内网")),
+            new(T("Network Name", "网络名称"), existing?.Name ?? "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
+            new(T("Network Secret", "网络密钥"), existing?.Secret ?? "", T("shared secret", "共享密钥")),
+            new(T("Hostname (optional)", "节点名（可选）"), existing?.Hostname ?? "", _engine.DeviceName),
             new(
                 T("Peer Protocol", "Peer 协议"),
-                PeerAddresses.Tcp,
+                string.IsNullOrWhiteSpace(existing?.PeerProtocol) ? PeerAddresses.Tcp : existing.PeerProtocol,
                 "",
                 PeerAddresses.Choices.Select(c => (c.Scheme, c.Label)).ToList()),
-            new(T("Peer Address", "Peer 地址"), "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
-            new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), "", T("leave blank for DHCP", "留空自动分配")),
+            new(T("Peer Address", "Peer 地址"), existing?.PeerUrl ?? "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
+            new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), existing?.StaticIpv4 ?? "", T("leave blank for DHCP", "留空自动分配")),
             new(
                 T("TCP Proxy Protocol", "代理协议"),
-                EmcpNetworkConfig.ProtocolDefault,
+                EmcpNetworkConfig.NormalizeProxyProtocol(existing?.ProxyProtocol),
                 "",
                 [
                     (EmcpNetworkConfig.ProtocolDefault, T("Default (Native)", "默认（原生）")),
@@ -488,7 +504,7 @@ public sealed class EmcpTui
                 ]),
             new(
                 T("FEC (UDP Error Correction)", "前向纠错（FEC）"),
-                "off",
+                existing?.Fec == true ? "on" : "off",
                 "",
                 [
                     ("off", T("Off", "关闭")),
@@ -498,6 +514,41 @@ public sealed class EmcpTui
         _formFieldIndex = 0;
         _formCursor = _formFields[0].Value.Length;
         _modal = ModalKind.ConnectNetwork;
+    }
+
+    private void HandleEditHotkey()
+    {
+        if (_tab == TuiTab.Network)
+        {
+            var actions = BuildNetworkActions();
+            if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
+            var act = actions[_selectedIndex];
+            string? netId = act.Id.StartsWith("start_net:", StringComparison.Ordinal)
+                ? act.Id["start_net:".Length..]
+                : act.Id.StartsWith("stop_net:", StringComparison.Ordinal)
+                    ? act.Id["stop_net:".Length..]
+                    : null;
+            if (netId is null) return;
+            var saved = _engine.SavedNetworks.FirstOrDefault(n => string.Equals(n.Id, netId, StringComparison.Ordinal));
+            if (saved is not null) OpenConnectNetworkModal(saved);
+            return;
+        }
+
+        if (_tab == TuiTab.Mcps)
+        {
+            var items = BuildUnifiedItems();
+            EnsureSelectableMcpRow();
+            var sel = _selectedIndex >= 0 && _selectedIndex < items.Count ? items[_selectedIndex] : null;
+            if (sel?.Local is { Auto: false } loc) OpenAddMcpModal(loc);
+            return;
+        }
+
+        if (_tab == TuiTab.System)
+        {
+            var actions = BuildSystemActions();
+            if (_selectedIndex >= 0 && _selectedIndex < actions.Count && actions[_selectedIndex].Id == "hostname")
+                OpenEditHostnameModal();
+        }
     }
 
     private void OpenEditHostnameModal()
@@ -799,14 +850,17 @@ public sealed class EmcpTui
             McpDefinition def = target.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || target.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                 ? McpDefinition.ForUrl(target)
                 : McpDefinition.ForCommand(SplitCommandLine(target)[0], SplitCommandLine(target).Skip(1));
+            if (!string.IsNullOrEmpty(_editingMcpOriginalName) && !string.Equals(_editingMcpOriginalName, name, StringComparison.Ordinal))
+                _engine.DeleteLocalMcp(_editingMcpOriginalName);
             var (ok, msg) = _engine.AddLocalMcp(name, def);
-            SetStatus(ok ? T($"Added '{name}'", $"已添加「{name}」") : msg, !ok);
-            if (ok) _modal = ModalKind.None;
+            SetStatus(ok ? T($"Saved '{name}'", $"已保存「{name}」") : msg, !ok);
+            if (ok) { _editingMcpOriginalName = null; _modal = ModalKind.None; }
         }
         else if (_modal == ModalKind.ConnectNetwork)
         {
             var cfg = new EmcpNetworkConfig
             {
+                Id = _editingNetworkId ?? string.Empty,
                 ConfigName = _formFields[0].Value.Trim(),
                 Name = _formFields[1].Value.Trim(),
                 Secret = _formFields[2].Value.Trim(),
@@ -819,9 +873,11 @@ public sealed class EmcpTui
                 Trusted = true,
                 AutoStart = true
             };
+            if (!string.IsNullOrEmpty(_editingNetworkId))
+                await _engine.Network.StopManagedNetworkAsync(_editingNetworkId).ConfigureAwait(false);
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);
             SetStatus(msg, !ok);
-            if (ok) _modal = ModalKind.None;
+            if (ok) { _editingNetworkId = null; _modal = ModalKind.None; }
         }
         else if (_modal == ModalKind.EditHostname)
         {
@@ -907,11 +963,13 @@ public sealed class EmcpTui
         buf.WriteText(1, 0, title, CellStyle.HeaderBar, buf.Width - 2);
 
         var nets = _engine.Network.GetNetworksSnapshot();
-        var vnet = nets.Count > 0
-            ? T("Virtual Net  ● ", "虚拟网络  ● ") + string.Join(", ", nets.Select(n => $"{n.Ipv4} ({n.DisplayName})"))
-            : T("Virtual Net  ○ Not connected", "虚拟网络  ○ 未连接");
+        var ips = nets.Where(n => n.Running && !string.IsNullOrEmpty(n.Ipv4))
+            .Select(n => EasyTierExt.PluginKit.HostNetworks.StripPrefix(n.Ipv4) ?? n.Ipv4)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var ipText = ips.Count > 0 ? $"IP: {string.Join(", ", ips)}" : "IP: -";
         var upd = _engine.AvailableUpdate is { } u ? T($"  │  ↑ v{u.LatestVersion}", $"  │  ↑ 新版本 v{u.LatestVersion}") : "";
-        var right = $" {vnet}{upd} ";
+        var right = $" {ipText}{upd} ";
         int minX = ScreenBuffer.DisplayWidth(title) + 3;
         int rx = Math.Max(minX, buf.Width - ScreenBuffer.DisplayWidth(right) - 1);
         if (rx < buf.Width)
@@ -1163,8 +1221,8 @@ public sealed class EmcpTui
 
         buf.FillRect(0, keysY, buf.Width, 1, CellStyle.FooterBar);
         var keys = T(
-            " ↑↓ Select   ←→ Switch View   Enter Open / Mount   a Add   Ctrl+C Exit",
-            " ↑↓ 选择   ←→ 切换页面   Enter 操作 / 挂载   a 添加   Ctrl+C 退出");
+            " ↑↓ Select   ←→ Switch View   Enter Open / Mount   a Add   e Edit   Ctrl+C Exit",
+            " ↑↓ 选择   ←→ 切换页面   Enter 操作 / 挂载   a 添加   e 编辑   Ctrl+C 退出");
         buf.WriteText(0, keysY, keys, CellStyle.FooterBar, buf.Width);
     }
 
