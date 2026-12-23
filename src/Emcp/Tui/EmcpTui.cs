@@ -276,14 +276,17 @@ public sealed class EmcpTui
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
             var act = actions[_selectedIndex];
             if (act.Id == "connect") OpenConnectNetworkModal();
-            else if (act.Id == "stop")
+            else if (act.Id.StartsWith("start_net:", StringComparison.Ordinal))
             {
-                var managed = _engine.Network.GetManagedNetworks();
-                if (managed.Count > 0)
-                {
-                    await _engine.Network.StopManagedNetworkAsync(managed[0].Id).ConfigureAwait(false);
-                    SetStatus(T($"Stopped EasyTier network '{managed[0].Config.Name}'", $"已停止 EasyTier 组网「{managed[0].Config.Name}」"));
-                }
+                var netId = act.Id["start_net:".Length..];
+                var (ok, msg) = await _engine.StartSavedNetworkAsync(netId, ct).ConfigureAwait(false);
+                SetStatus(msg, !ok);
+            }
+            else if (act.Id.StartsWith("stop_net:", StringComparison.Ordinal))
+            {
+                var netId = act.Id["stop_net:".Length..];
+                await _engine.StopSavedNetworkAsync(netId).ConfigureAwait(false);
+                SetStatus(T("Stopped EasyTier network", "已停止 EasyTier 组网"));
             }
             else if (act.Id == "refresh")
             {
@@ -356,8 +359,19 @@ public sealed class EmcpTui
             new("connect", T("+ Connect EasyTier Network", "+ 连接 EasyTier 组网"), Highlight: true)
         };
         var managed = _engine.Network.GetManagedNetworks();
-        if (managed.Count > 0)
-            list.Add(new("stop", T($"■ Stop Network ({managed[0].Config.Name})", $"■ 停止托管组网（{managed[0].Config.Name}）")));
+        var runningIds = managed.Where(m => m.Running).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var saved in _engine.SavedNetworks)
+        {
+            var peerInfo = string.IsNullOrWhiteSpace(saved.PeerUrl) ? "" : $" ({saved.PeerUrl})";
+            if (runningIds.Contains(saved.Id))
+                list.Add(new("stop_net:" + saved.Id, T($"■ Stop {saved.Name}{peerInfo}", $"■ 停止 {saved.Name}{peerInfo}")));
+            else
+                list.Add(new("start_net:" + saved.Id, T($"▶ Connect {saved.Name}{peerInfo}", $"▶ 连接 {saved.Name}{peerInfo}")));
+        }
+        foreach (var m in managed.Where(m => m.Running && _engine.SavedNetworks.All(s => s.Id != m.Id)))
+        {
+            list.Add(new("stop_net:" + m.Id, T($"■ Stop {m.Config.Name}", $"■ 停止 {m.Config.Name}")));
+        }
         list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
 
         foreach (var n in _engine.Network.GetNetworksSnapshot())
@@ -780,7 +794,8 @@ public sealed class EmcpTui
                 StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[4].Value) ? null : _formFields[4].Value.Trim(),
                 ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[5].Value),
                 Fec = string.Equals(_formFields[6].Value, "on", StringComparison.OrdinalIgnoreCase),
-                Trusted = true
+                Trusted = true,
+                AutoStart = true
             };
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);
             SetStatus(msg, !ok);

@@ -1225,6 +1225,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     {
         if (string.IsNullOrWhiteSpace(config.Name)) return (false, "Network name is required");
         if (string.IsNullOrWhiteSpace(config.Id)) config.Id = ServiceIds.FromName(config.Name);
+        config.AutoStart = true;
         lock (_lock)
         {
             _settings.SavedNetworks.RemoveAll(n => n.Id == config.Id);
@@ -1232,6 +1233,30 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         }
         SaveSettings();
         return await _network.StartManagedNetworkAsync(config, ct).ConfigureAwait(false);
+    }
+
+    public async Task<(bool Ok, string Message)> StartSavedNetworkAsync(string id, CancellationToken ct = default)
+    {
+        EmcpNetworkConfig? cfg;
+        lock (_lock)
+        {
+            cfg = _settings.SavedNetworks.FirstOrDefault(n => string.Equals(n.Id, id, StringComparison.Ordinal));
+            if (cfg is not null) cfg.AutoStart = true;
+        }
+        if (cfg is null) return (false, $"Saved network '{id}' not found");
+        SaveSettings();
+        return await _network.StartManagedNetworkAsync(cfg, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> StopSavedNetworkAsync(string id)
+    {
+        lock (_lock)
+        {
+            var cfg = _settings.SavedNetworks.FirstOrDefault(n => string.Equals(n.Id, id, StringComparison.Ordinal));
+            if (cfg is not null) cfg.AutoStart = false;
+        }
+        SaveSettings();
+        return await _network.StopManagedNetworkAsync(id).ConfigureAwait(false);
     }
 
     // ---------------- IGatewayHost 实现（100% 兼容 EasyTier-With-Extension 协议） ----------------

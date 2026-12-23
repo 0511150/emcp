@@ -649,4 +649,38 @@ public sealed class EmcpTests
         Assert.False(blocked.Ok);
         Assert.Contains("sudo setcap cap_net_admin,cap_net_raw+ep", blocked.Message);
     }
+
+    [Fact]
+    public async Task SavedEasyTierNetworks_PersistAcrossRestart_AndShowInNetworkTab()
+    {
+        using var tmp = new TempDir("emcp-saved-net");
+        var dataDir = Path.Combine(tmp.Path, "data");
+        var env = MakeTempEnv(tmp.Path);
+
+        // Save a network (even if easytier-core isn't present in test env, SaveAndStartNetworkAsync persists it with AutoStart=true)
+        await using (var engine1 = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false))
+        {
+            await engine1.SaveAndStartNetworkAsync(new Emcp.Net.EmcpNetworkConfig
+            {
+                Name = "Private",
+                Secret = "sec",
+                PeerProtocol = "wss",
+                PeerUrl = "lan.05s.us"
+            });
+            Assert.Single(engine1.SavedNetworks);
+            Assert.True(engine1.SavedNetworks[0].AutoStart);
+        }
+
+        // Simulate restart: new engine loads saved network and Network tab displays it
+        await using var engine2 = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false);
+        Assert.Single(engine2.SavedNetworks);
+        Assert.Equal("Private", engine2.SavedNetworks[0].Name);
+        Assert.True(engine2.SavedNetworks[0].AutoStart);
+
+        EmcpLang.SetLanguage("en");
+        var tui = new EmcpTui(engine2) { CurrentTab = TuiTab.Network };
+        var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Connect Private (lan.05s.us)", netFrame);
+        EmcpLang.SetLanguage(null);
+    }
 }
