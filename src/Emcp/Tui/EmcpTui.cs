@@ -887,21 +887,19 @@ public sealed class EmcpTui
     private void DrawHeader(ScreenBuffer buf)
     {
         buf.FillRect(0, 0, buf.Width, 1, CellStyle.HeaderBar);
-        var nets = _engine.Network.GetNetworksSnapshot();
-        var ips = nets.Where(n => n.Running && !string.IsNullOrEmpty(n.Ipv4))
-            .Select(n => EasyTierExt.PluginKit.HostNetworks.StripPrefix(n.Ipv4) ?? n.Ipv4)
-            .ToList();
-        var ipText = ips.Count > 0 ? string.Join(", ", ips) : T("local", "本机");
-        var gwBadge = _engine.Network.GatewayListening
-            ? T("● Mesh Ready", "● 组网就绪")
-            : T("○ Local", "○ 仅本机");
-        var peerCount = _engine.GetRemoteDevices().Count(d => d.Online);
-        var upd = _engine.AvailableUpdate is { } u ? T($"  │  ↑ v{u.LatestVersion}", $"  │  ↑ 新版本 v{u.LatestVersion}") : "";
+        var title = T("emcp — A TUI for MCP sharing", "emcp — MCP 共享终端工具") + $"  v{Program.AppVersion}";
+        buf.WriteText(1, 0, title, CellStyle.HeaderBar, buf.Width - 2);
 
-        buf.WriteText(1, 0, T("emcp — A TUI for MCP sharing", "emcp — MCP 共享终端工具"), CellStyle.HeaderBar, buf.Width - 2);
-        var right = T($" {gwBadge}  │  {ipText}  │  Peers: {peerCount}{upd} ", $" {gwBadge}  │  {ipText}  │  在线设备：{peerCount}{upd} ");
-        int rx = Math.Max(30, buf.Width - ScreenBuffer.DisplayWidth(right) - 1);
-        buf.WriteText(rx, 0, right, CellStyle.HeaderBar, buf.Width - rx);
+        var nets = _engine.Network.GetNetworksSnapshot();
+        var vnet = nets.Count > 0
+            ? T("Virtual Net  ● ", "虚拟网络  ● ") + string.Join(", ", nets.Select(n => $"{n.Ipv4} ({n.DisplayName})"))
+            : T("Virtual Net  ○ Not connected", "虚拟网络  ○ 未连接");
+        var upd = _engine.AvailableUpdate is { } u ? T($"  │  ↑ v{u.LatestVersion}", $"  │  ↑ 新版本 v{u.LatestVersion}") : "";
+        var right = $" {vnet}{upd} ";
+        int minX = ScreenBuffer.DisplayWidth(title) + 3;
+        int rx = Math.Max(minX, buf.Width - ScreenBuffer.DisplayWidth(right) - 1);
+        if (rx < buf.Width)
+            buf.WriteText(rx, 0, right, CellStyle.HeaderBar, buf.Width - rx);
     }
 
     private void DrawNavBar(ScreenBuffer buf)
@@ -1139,16 +1137,6 @@ public sealed class EmcpTui
         buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("Network Actions", "组网操作"));
         int row = y + 1;
         int lw = leftW - 4;
-        var nets = _engine.Network.GetNetworksSnapshot();
-        if (nets.Count > 0)
-        {
-            var summary = string.Join(", ", nets.Select(n => $"{n.Ipv4} ({n.DisplayName})"));
-            buf.WriteText(2, row++, T("Virtual Net  ● ", "虚拟网络  ● ") + summary, CellStyle.Green, lw);
-        }
-        else
-        {
-            buf.WriteText(2, row++, T("Virtual Net  ○ Not connected", "虚拟网络  ○ 未连接"), CellStyle.Dim, lw);
-        }
 
         for (int i = 0; i < actions.Count && row < y + h - 1; i++)
         {

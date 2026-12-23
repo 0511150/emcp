@@ -257,7 +257,9 @@ public sealed class EmcpTests
             var frame = tui.RenderFrame(108, 28);
             var lines = frame.ToPlainLines();
             Assert.Equal(28, lines.Length);
-            Assert.Contains("emcp — A TUI for MCP sharing", lines[0]);
+            Assert.Contains($"emcp — A TUI for MCP sharing  v{Emcp.Program.AppVersion}", lines[0]);
+            Assert.Contains("Virtual Net", lines[0]);
+            Assert.DoesNotContain("Peers:", lines[0]);
 
             var ansi = frame.BuildAnsiFrame();
             Assert.Contains("\x1b[?2026h", ansi);
