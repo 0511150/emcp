@@ -9,8 +9,7 @@ namespace Emcp.Tui;
 public enum TuiTab
 {
     Mcps = 0,
-    Network = 1,
-    System = 2
+    Settings = 1
 }
 
 /// <summary>
@@ -24,6 +23,7 @@ public sealed class EmcpTui
     private readonly object _uiLock = new();
 
     private TuiTab _tab = TuiTab.Mcps;
+    private int _settingsPane; // 0 = Network (left), 1 = System (right)
     private int _selectedIndex;
     private int _scrollOffset;
     private string _statusMessage;
@@ -88,7 +88,7 @@ public sealed class EmcpTui
     public TuiTab CurrentTab
     {
         get { lock (_uiLock) return _tab; }
-        set { lock (_uiLock) { _tab = value; _selectedIndex = 0; _scrollOffset = 0; Interlocked.Exchange(ref _dirty, 1); } }
+        set { lock (_uiLock) { _tab = value; _settingsPane = 0; _selectedIndex = 0; _scrollOffset = 0; Interlocked.Exchange(ref _dirty, 1); } }
     }
 
     public async Task RunAsync(CancellationToken ct = default)
@@ -173,13 +173,22 @@ public sealed class EmcpTui
 
         switch (key.Key)
         {
+            case ConsoleKey.Tab:
+                SwitchTab(_tab == TuiTab.Mcps ? TuiTab.Settings : TuiTab.Mcps);
+                return;
             case ConsoleKey.LeftArrow:
-                SwitchTab((TuiTab)(((int)_tab + 2) % 3));
+                if (_tab == TuiTab.Settings && _settingsPane != 0)
+                {
+                    _settingsPane = 0;
+                    _selectedIndex = 0;
+                }
                 return;
             case ConsoleKey.RightArrow:
-            case ConsoleKey.Tab:
-                int delta = key.Key == ConsoleKey.Tab && key.Modifiers.HasFlag(ConsoleModifiers.Shift) ? -1 : 1;
-                SwitchTab((TuiTab)(((int)_tab + delta + 3) % 3));
+                if (_tab == TuiTab.Settings && _settingsPane != 1)
+                {
+                    _settingsPane = 1;
+                    _selectedIndex = 0;
+                }
                 return;
             case ConsoleKey.UpArrow:
                 MoveSelection(-1);
@@ -195,7 +204,7 @@ public sealed class EmcpTui
                 return;
             case ConsoleKey.A:
                 if (_tab == TuiTab.Mcps) OpenAddMcpModal();
-                else if (_tab == TuiTab.Network) OpenConnectNetworkModal();
+                else if (_tab == TuiTab.Settings) OpenConnectNetworkModal();
                 return;
             case ConsoleKey.E:
                 HandleEditHotkey();
@@ -210,6 +219,7 @@ public sealed class EmcpTui
     private void SwitchTab(TuiTab next)
     {
         _tab = next;
+        _settingsPane = 0;
         _selectedIndex = 0;
         _scrollOffset = 0;
         if (next == TuiTab.Mcps) EnsureSelectableMcpRow();
@@ -236,12 +246,9 @@ public sealed class EmcpTui
             return;
         }
 
-        int count = _tab switch
-        {
-            TuiTab.Network => BuildNetworkActions().Count,
-            TuiTab.System => BuildSystemActions().Count,
-            _ => 0
-        };
+        int count = _settingsPane == 0
+            ? BuildNetworkActions().Count
+            : BuildSystemActions().Count;
         if (count <= 0) { _selectedIndex = 0; return; }
         _selectedIndex = Math.Clamp(_selectedIndex + delta, 0, count - 1);
     }
@@ -274,7 +281,7 @@ public sealed class EmcpTui
             return;
         }
 
-        if (_tab == TuiTab.Network)
+        if (_tab == TuiTab.Settings && _settingsPane == 0)
         {
             var actions = BuildNetworkActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -295,7 +302,7 @@ public sealed class EmcpTui
             return;
         }
 
-        if (_tab == TuiTab.System)
+        if (_tab == TuiTab.Settings && _settingsPane == 1)
         {
             var actions = BuildSystemActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -516,7 +523,7 @@ public sealed class EmcpTui
 
     private void HandleEditHotkey()
     {
-        if (_tab == TuiTab.Network)
+        if (_tab == TuiTab.Settings && _settingsPane == 0)
         {
             var actions = BuildNetworkActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -922,11 +929,8 @@ public sealed class EmcpTui
             case TuiTab.Mcps:
                 DrawMcpsSplitView(buf, bodyY, bodyH);
                 break;
-            case TuiTab.Network:
-                DrawNetworkSplitView(buf, bodyY, bodyH);
-                break;
-            case TuiTab.System:
-                DrawSystemSplitView(buf, bodyY, bodyH);
+            case TuiTab.Settings:
+                DrawNetworkAndSystemView(buf, bodyY, bodyH);
                 break;
         }
 
@@ -972,8 +976,7 @@ public sealed class EmcpTui
         var tabs = new[]
         {
             (TuiTab.Mcps, T("  MCPs  ", "  MCP 列表  ")),
-            (TuiTab.Network, T("  Network  ", "  组网  ")),
-            (TuiTab.System, T("  System  ", "  系统  "))
+            (TuiTab.Settings, T("  Network & System  ", "  组网与系统  "))
         };
         int x = 1;
         foreach (var (t, label) in tabs)
@@ -1123,91 +1126,84 @@ public sealed class EmcpTui
         }));
     }
 
-    private void DrawNetworkSplitView(ScreenBuffer buf, int y, int h)
+    private void DrawNetworkAndSystemView(ScreenBuffer buf, int y, int h)
     {
-        int leftW = Math.Max(42, buf.Width / 2);
+        int topH = Math.Clamp((int)(h * 0.56), 9, Math.Max(9, h - 5));
+        int logY = y + topH;
+        int logH = Math.Max(4, h - topH);
+
+        int leftW = Math.Max(36, buf.Width / 2);
         int rightW = buf.Width - leftW;
 
-        var actions = BuildNetworkActions();
+        bool netFocused = _settingsPane == 0;
+        bool sysFocused = _settingsPane == 1;
+
+        // Top-Left: Network
+        var netActions = BuildNetworkActions();
         var remotes = _engine.GetRemoteDevices();
-
-        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("Network Actions", "组网操作"));
-        int row = y + 1;
+        buf.DrawBox(0, y, leftW, topH, netFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default,
+            T($"Network · {remotes.Count(d => d.Online)} peers", $"组网 · {remotes.Count(d => d.Online)} 台在线"));
+        int nrow = y + 1;
         int lw = leftW - 4;
-
-        for (int i = 0; i < actions.Count && row < y + h - 1; i++)
+        for (int i = 0; i < netActions.Count && nrow < y + topH - 1; i++)
         {
-            bool sel = i == _selectedIndex;
-            if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
-            var a = actions[i];
+            bool sel = netFocused && i == _selectedIndex;
+            if (sel) buf.FillRect(1, nrow, leftW - 2, 1, CellStyle.SelectedRow);
+            var a = netActions[i];
             var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldCyan : CellStyle.Default;
-            buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
+            buf.WriteText(2, nrow++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
         }
-
-        buf.DrawBox(leftW, y, rightW, h, CellStyle.Dim, CellStyle.Default, T($"Discovered Peers ({remotes.Count})", $"已发现设备（{remotes.Count}）"));
-        int rx = leftW + 2;
-        int rw = rightW - 4;
-        int rrow = y + 1;
-        if (remotes.Count == 0)
+        if (remotes.Count > 0 && nrow + 1 < y + topH - 1)
         {
-            buf.WriteText(rx, rrow++, T("Waiting for peers on trusted networks...", "正在等待信任网络中的其他设备..."), CellStyle.Dim, rw);
-        }
-        else
-        {
+            nrow++;
             foreach (var d in remotes)
             {
-                if (rrow >= y + h - 1) break;
+                if (nrow >= y + topH - 1) break;
                 var dot = d.Online ? "●" : "○";
-                buf.WriteText(rx, rrow++, T($"{dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} svc",
-                    $"{dot} {d.Name,-18} {d.Ip,-15} {d.Services.Count} 项"), d.Online ? CellStyle.Green : CellStyle.Dim, rw);
+                buf.WriteText(3, nrow++, T($"{dot} {d.Name,-14} {d.Ip,-15} {d.Services.Count} svc",
+                    $"{dot} {d.Name,-14} {d.Ip,-15} {d.Services.Count} 项"), d.Online ? CellStyle.Green : CellStyle.Dim, lw - 1);
             }
         }
-    }
 
-    private void DrawSystemSplitView(ScreenBuffer buf, int y, int h)
-    {
-        int leftW = Math.Max(44, (int)(buf.Width * 0.48));
-        int rightW = buf.Width - leftW;
-
-        var actions = BuildSystemActions();
-        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("System & Updates", "系统与更新"));
-        int row = y + 1;
-        int lw = leftW - 4;
-
-        for (int i = 0; i < actions.Count && row < y + h - 1; i++)
+        // Top-Right: System
+        var sysActions = BuildSystemActions();
+        buf.DrawBox(leftW, y, rightW, topH, sysFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default, T("System", "系统"));
+        int srow = y + 1;
+        int rw = rightW - 4;
+        int rx = leftW + 2;
+        for (int i = 0; i < sysActions.Count && srow < y + topH - 1; i++)
         {
-            bool sel = i == _selectedIndex;
-            if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
-            var a = actions[i];
+            bool sel = sysFocused && i == _selectedIndex;
+            if (sel) buf.FillRect(leftW + 1, srow, rightW - 2, 1, CellStyle.SelectedRow);
+            var a = sysActions[i];
             var nextVer = a.Id is "update" or "restart" ? (_engine.InstalledUpdateVersion ?? _engine.AvailableUpdate?.LatestVersion) : null;
             if (nextVer is not null && !sel)
             {
                 var prefix = a.Id == "restart"
                     ? T("   ↻ Restart · ", "   ↻ 重启生效 · ")
                     : T("   ↑ Update · ", "   ↑ 立即更新 · ");
-                int cx = 2;
-                cx += buf.WriteText(cx, row, prefix, CellStyle.Default, lw);
-                cx += buf.WriteText(cx, row, $"v{Program.AppVersion}", CellStyle.StrikeDim, Math.Max(0, 2 + lw - cx));
-                cx += buf.WriteText(cx, row, " -> ", CellStyle.Dim, Math.Max(0, 2 + lw - cx));
-                buf.WriteText(cx, row, $"v{nextVer}", CellStyle.UnderlineCyan, Math.Max(0, 2 + lw - cx));
-                row++;
+                int cx = rx;
+                cx += buf.WriteText(cx, srow, prefix, CellStyle.Default, rw);
+                cx += buf.WriteText(cx, srow, $"v{Program.AppVersion}", CellStyle.StrikeDim, Math.Max(0, rx + rw - cx));
+                cx += buf.WriteText(cx, srow, " -> ", CellStyle.Dim, Math.Max(0, rx + rw - cx));
+                buf.WriteText(cx, srow, $"v{nextVer}", CellStyle.UnderlineCyan, Math.Max(0, rx + rw - cx));
+                srow++;
             }
             else
             {
                 var style = sel ? CellStyle.SelectedRow : a.Danger ? CellStyle.BoldRed : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
-                buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
+                buf.WriteText(rx, srow++, $" {(sel ? "▸" : " ")} {a.Label}", style, rw);
             }
         }
 
-        // Right pane: full-height Activity Log
-        int rx = leftW + 2;
-        int rw = rightW - 4;
+        // Bottom: Full-width Activity Log
         var logs = _engine.GetLogs();
-        buf.DrawBox(leftW, y, rightW, h, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
-        int lrow = y + 1;
-        int visibleLogs = Math.Max(1, h - 2);
+        buf.DrawBox(0, logY, buf.Width, logH, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
+        int lrow = logY + 1;
+        int logW = buf.Width - 4;
+        int visibleLogs = Math.Max(1, logH - 2);
         int start = Math.Max(0, logs.Count - visibleLogs);
-        for (int i = start; i < logs.Count && lrow < y + h - 1; i++)
+        for (int i = start; i < logs.Count && lrow < logY + logH - 1; i++)
         {
             var e = logs[i];
             var style = e.Level switch
@@ -1217,7 +1213,7 @@ public sealed class EmcpTui
                 "MOUNT" or "GW" or "TEST" => CellStyle.Green,
                 _ => CellStyle.Dim
             };
-            buf.WriteText(rx, lrow++, $"{e.Timestamp:HH:mm:ss} {e.Message}", style, rw);
+            buf.WriteText(2, lrow++, $"{e.Timestamp:HH:mm:ss} {e.Message}", style, logW);
         }
     }
 
@@ -1230,8 +1226,8 @@ public sealed class EmcpTui
 
         buf.FillRect(0, keysY, buf.Width, 1, CellStyle.FooterBar);
         var keys = T(
-            " ↑↓ Select   ←→ Switch View   Enter Open / Mount   a Add   e Edit   Ctrl+C Exit",
-            " ↑↓ 选择   ←→ 切换页面   Enter 操作 / 挂载   a 添加   e 编辑   Ctrl+C 退出");
+            " ↑↓ Select   ←→ Pane   Tab Switch View   Enter Open / Mount   a Add   e Edit   Ctrl+C Exit",
+            " ↑↓ 选择   ←→ 左右面板   Tab 切换页面   Enter 操作 / 挂载   a 添加   e 编辑   Ctrl+C 退出");
         buf.WriteText(0, keysY, keys, CellStyle.FooterBar, buf.Width);
     }
 

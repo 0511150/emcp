@@ -272,8 +272,8 @@ public sealed class EmcpTests
             Assert.Equal(string.Empty, frame2.BuildAnsiFrame(frame));
         }
 
-        // System tab must omit Hot-Reload Status, Register Hot-Reload Gateways, Run Hot-Reload Self-Test, Admin Shell; show Hostname & Show CLI Tools
-        tui.CurrentTab = TuiTab.System;
+        // Settings tab merges Network (top-left) + System (top-right) + Activity Log (bottom)
+        tui.CurrentTab = TuiTab.Settings;
         var sysText = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.DoesNotContain("⚡", sysText);
         Assert.DoesNotContain("Hot-Reload Status", sysText);
@@ -283,6 +283,7 @@ public sealed class EmcpTests
         Assert.DoesNotContain("Hostname:", sysText);
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
+        Assert.Contains("Activity Log", sysText);
 
         // MCPs tab must render full-width desktop-style table (Service Name · + Address, no Inspector)
         tui.CurrentTab = TuiTab.Mcps;
@@ -302,13 +303,13 @@ public sealed class EmcpTests
         Assert.DoesNotContain("(not found)", mountFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // Pressing 'q' must NOT quit; RightArrow switches tab to Network
+        // Pressing 'q' must NOT quit; Tab switches to Settings (Network & System)
         await tui.HandleKeyAsync(new ConsoleKeyInfo('q', ConsoleKey.Q, false, false, false));
         Assert.Equal(TuiTab.Mcps, tui.CurrentTab);
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
-        Assert.Equal(TuiTab.Network, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\t', ConsoleKey.Tab, false, false, false));
+        Assert.Equal(TuiTab.Settings, tui.CurrentTab);
 
-        // Network tab must show IP: in header (not Virtual Net / Gateway Idle), include Connect EasyTier Network, and NOT Direct Peer IP
+        // Settings tab shows IP: in header, Connect EasyTier Network on top-left, System on top-right, Activity Log on bottom
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("IP:", netFrame);
         Assert.DoesNotContain("Virtual Net", netFrame);
@@ -366,8 +367,9 @@ public sealed class EmcpTests
         Assert.Contains("[ 1.2.3.4", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // System tab must render Uninstall emcp... in red (BoldRed ANSI), omit "(Enter to switch)", and turn update into Restart after update
-        tui.CurrentTab = TuiTab.System;
+        // RightArrow focuses System pane inside Settings; verify Uninstall emcp... in red & Restart after update
+        tui.CurrentTab = TuiTab.Settings;
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         var sysBuf = tui.RenderFrame(108, 28);
         var sysWithUninstall = string.Join("\n", sysBuf.ToPlainLines());
         Assert.Contains("Uninstall emcp...", sysWithUninstall);
@@ -718,7 +720,7 @@ public sealed class EmcpTests
         Assert.False(engine2.SavedNetworks[0].ManuallyStopped);
 
         EmcpLang.SetLanguage("en");
-        var tui = new EmcpTui(engine2) { CurrentTab = TuiTab.Network };
+        var tui = new EmcpTui(engine2) { CurrentTab = TuiTab.Settings };
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Connect Home Lab (lan.05s.us)", netFrame);
 
