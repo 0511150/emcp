@@ -11,6 +11,8 @@ public static class EmcpLang
 {
     private static bool? _overrideZh;
 
+    public static bool HasExplicitOverride => _overrideZh.HasValue;
+
     public static bool IsZh
     {
         get

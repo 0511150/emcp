@@ -24,10 +24,17 @@ public sealed class EmcpNetworkConfig
     public const string ProtocolQuic = "quic";
 
     public string Id { get; set; } = string.Empty;
+    /// <summary>用户自定义的配置显示名称（留空时回退为 <see cref="Name"/>）。</summary>
+    public string ConfigName { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Secret { get; set; } = string.Empty;
+    /// <summary>EasyTier 节点名（--hostname，留空时使用本机主机名）。</summary>
+    public string Hostname { get; set; } = string.Empty;
     public string PeerProtocol { get; set; } = PeerAddresses.Tcp;
     public string PeerUrl { get; set; } = string.Empty;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string DisplayName => string.IsNullOrWhiteSpace(ConfigName) ? Name : ConfigName.Trim();
     /// <summary>留空时使用 EasyTier DHCP（-d）。</summary>
     public string? StaticIpv4 { get; set; }
     /// <summary>
@@ -42,8 +49,10 @@ public sealed class EmcpNetworkConfig
     public bool Fec { get; set; }
     /// <summary>完全信任该网络（与 EasyTier-With-Extension 保持一致的安全模型）。</summary>
     public bool Trusted { get; set; } = true;
-    /// <summary>启动 emcp 时自动连接。</summary>
-    public bool AutoStart { get; set; }
+    /// <summary>启动 emcp 时自动连接（默认开启；仅在用户手动停止后置为 true 才不自动连）。</summary>
+    public bool ManuallyStopped { get; set; }
+    /// <summary>兼容旧版配置字段。</summary>
+    public bool AutoStart { get; set; } = true;
 
     public static string NormalizeProxyProtocol(string? value) =>
         value?.Trim().ToLowerInvariant() switch
@@ -240,6 +249,11 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             "--network-name", config.Name,
             "--network-secret", config.Secret
         };
+        if (!string.IsNullOrWhiteSpace(config.Hostname))
+        {
+            args.Add("--hostname");
+            args.Add(config.Hostname.Trim());
+        }
         foreach (var peer in ExpandPeerUrls(config.PeerUrl, config.PeerProtocol))
         {
             args.Add("-p");

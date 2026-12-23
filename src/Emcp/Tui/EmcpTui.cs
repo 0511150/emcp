@@ -58,6 +58,7 @@ public sealed class EmcpTui
         McpActions,
         AddMcp,
         ConnectNetwork,
+        EditHostname,
         ConfirmUninstall,
         Inspect
     }
@@ -341,8 +342,11 @@ public sealed class EmcpTui
                     bool on = _engine.ToggleShellAdmin();
                     SetStatus(T($"Admin Shell: {(on ? "ON" : "OFF")}", $"管理员终端：{(on ? "开启" : "关闭")}"));
                     break;
+                case "hostname":
+                    OpenEditHostnameModal();
+                    break;
                 case "lang":
-                    EmcpLang.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
+                    _engine.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
                     SetStatus(T("Switched language to English", "已切换为简体中文"));
                     break;
                 case "uninstall":
@@ -364,13 +368,13 @@ public sealed class EmcpTui
         {
             var peerInfo = string.IsNullOrWhiteSpace(saved.PeerUrl) ? "" : $" ({saved.PeerUrl})";
             if (runningIds.Contains(saved.Id))
-                list.Add(new("stop_net:" + saved.Id, T($"■ Stop {saved.Name}{peerInfo}", $"■ 停止 {saved.Name}{peerInfo}")));
+                list.Add(new("stop_net:" + saved.Id, T($"■ Stop {saved.DisplayName}{peerInfo}", $"■ 停止 {saved.DisplayName}{peerInfo}")));
             else
-                list.Add(new("start_net:" + saved.Id, T($"▶ Connect {saved.Name}{peerInfo}", $"▶ 连接 {saved.Name}{peerInfo}")));
+                list.Add(new("start_net:" + saved.Id, T($"▶ Connect {saved.DisplayName}{peerInfo}", $"▶ 连接 {saved.DisplayName}{peerInfo}")));
         }
         foreach (var m in managed.Where(m => m.Running && _engine.SavedNetworks.All(s => s.Id != m.Id)))
         {
-            list.Add(new("stop_net:" + m.Id, T($"■ Stop {m.Config.Name}", $"■ 停止 {m.Config.Name}")));
+            list.Add(new("stop_net:" + m.Id, T($"■ Stop {m.Config.DisplayName}", $"■ 停止 {m.Config.DisplayName}")));
         }
         list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
 
@@ -399,6 +403,7 @@ public sealed class EmcpTui
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
+            new("hostname", T($"Hostname: {_engine.DeviceName}", $"节点名：{_engine.DeviceName}")),
             new("lang", T("Language: English", "界面语言：简体中文")),
             new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
         ];
@@ -461,8 +466,10 @@ public sealed class EmcpTui
         _modalTitle = T("Connect EasyTier Network", "连接 EasyTier 组网");
         _formFields =
         [
+            new(T("Config Name (optional)", "配置名称（可选）"), "", T("e.g. Home Lab", "例如 家庭内网")),
             new(T("Network Name", "网络名称"), "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
             new(T("Network Secret", "网络密钥"), "", T("shared secret", "共享密钥")),
+            new(T("Hostname (optional)", "节点名（可选）"), "", _engine.DeviceName),
             new(
                 T("Peer Protocol", "Peer 协议"),
                 PeerAddresses.Tcp,
@@ -491,6 +498,18 @@ public sealed class EmcpTui
         _formFieldIndex = 0;
         _formCursor = _formFields[0].Value.Length;
         _modal = ModalKind.ConnectNetwork;
+    }
+
+    private void OpenEditHostnameModal()
+    {
+        _modalTitle = T("Edit Hostname", "编辑节点名");
+        _formFields =
+        [
+            new(T("Hostname", "节点名"), _engine.DeviceName, Environment.MachineName)
+        ];
+        _formFieldIndex = 0;
+        _formCursor = _formFields[0].Value.Length;
+        _modal = ModalKind.EditHostname;
     }
 
     private void OpenUninstallModal()
@@ -672,6 +691,7 @@ public sealed class EmcpTui
 
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
+            case ModalKind.EditHostname:
                 await HandleFormModalKeyAsync(key, ct).ConfigureAwait(false);
                 return;
         }
@@ -787,19 +807,27 @@ public sealed class EmcpTui
         {
             var cfg = new EmcpNetworkConfig
             {
-                Name = _formFields[0].Value.Trim(),
-                Secret = _formFields[1].Value.Trim(),
-                PeerProtocol = _formFields[2].Value.Trim(),
-                PeerUrl = _formFields[3].Value.Trim(),
-                StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[4].Value) ? null : _formFields[4].Value.Trim(),
-                ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[5].Value),
-                Fec = string.Equals(_formFields[6].Value, "on", StringComparison.OrdinalIgnoreCase),
+                ConfigName = _formFields[0].Value.Trim(),
+                Name = _formFields[1].Value.Trim(),
+                Secret = _formFields[2].Value.Trim(),
+                Hostname = _formFields[3].Value.Trim(),
+                PeerProtocol = _formFields[4].Value.Trim(),
+                PeerUrl = _formFields[5].Value.Trim(),
+                StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[6].Value) ? null : _formFields[6].Value.Trim(),
+                ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[7].Value),
+                Fec = string.Equals(_formFields[8].Value, "on", StringComparison.OrdinalIgnoreCase),
                 Trusted = true,
                 AutoStart = true
             };
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);
             SetStatus(msg, !ok);
             if (ok) _modal = ModalKind.None;
+        }
+        else if (_modal == ModalKind.EditHostname)
+        {
+            _engine.SetHostname(_formFields[0].Value);
+            SetStatus(T($"Hostname updated: {_engine.DeviceName}", $"节点名已更新：{_engine.DeviceName}"));
+            _modal = ModalKind.None;
         }
     }
 
@@ -833,25 +861,13 @@ public sealed class EmcpTui
     private List<UnifiedItem> BuildUnifiedItems()
     {
         var list = new List<UnifiedItem>();
-        var nets = _engine.Network.GetNetworksSnapshot();
-        var localIp = nets.Where(n => n.Running && !string.IsNullOrEmpty(n.Ipv4))
-            .Select(n => EasyTierExt.PluginKit.HostNetworks.StripPrefix(n.Ipv4) ?? n.Ipv4)
-            .FirstOrDefault() ?? T("local", "本机");
-
-        var localRows = _engine.GetLocalRows();
-        list.Add(new UnifiedItem(true, "local", T("This Device", "本机"),
-            T($"{localIp} · {localRows.Count} service(s)", $"{localIp} · {localRows.Count} 项服务"), true, null, null));
-        foreach (var r in localRows)
-            list.Add(new UnifiedItem(false, "local", "", "", true, r, null));
+        foreach (var r in _engine.GetLocalRows())
+            list.Add(new UnifiedItem(false, "local", _engine.DeviceName, "", true, r, null));
 
         foreach (var d in _engine.GetRemoteDevices())
         {
-            var sub = d.Error is not null
-                ? $"{d.Ip} · {d.Error}"
-                : T($"{d.Ip} · {d.Os} · {d.Services.Count} service(s)", $"{d.Ip} · {d.Os} · {d.Services.Count} 项服务");
-            list.Add(new UnifiedItem(true, d.Id, d.Name, sub, d.Online, null, null));
             foreach (var s in d.Services)
-                list.Add(new UnifiedItem(false, d.Id, "", "", d.Online, null, s));
+                list.Add(new UnifiedItem(false, d.Id, d.Name, d.Ip, d.Online, null, s));
         }
         return list;
     }
@@ -923,19 +939,54 @@ public sealed class EmcpTui
     {
         var items = BuildUnifiedItems();
         EnsureSelectableMcpRow();
-        var selectedItem = _selectedIndex >= 0 && _selectedIndex < items.Count ? items[_selectedIndex] : null;
 
-        int leftW = Math.Max(42, (int)(buf.Width * 0.60));
-        int rightW = buf.Width - leftW;
-        int rightX = leftW;
+        var nets = _engine.Network.GetNetworksSnapshot();
+        var localIp = nets.Where(n => n.Running && !string.IsNullOrEmpty(n.Ipv4))
+            .Select(n => EasyTierExt.PluginKit.HostNetworks.StripPrefix(n.Ipv4) ?? n.Ipv4)
+            .FirstOrDefault() ?? "127.0.0.1";
 
-        int totalServices = items.Count(i => !i.IsHeader);
-        buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default,
-            T($"MCP Services ({totalServices})", $"MCP 服务（{totalServices}）"));
+        // Assign distinct colors per device (local = Green, remotes = Cyan / Yellow / Magenta)
+        CellStyle[] remotePalette = [CellStyle.Cyan, CellStyle.Yellow, CellStyle.Magenta, CellStyle.BoldCyan];
+        var deviceColors = new Dictionary<string, CellStyle>(StringComparer.Ordinal) { ["local"] = CellStyle.Green };
+        var deviceOrder = new List<(string Key, string Name)>();
+        if (items.Any(i => i.GroupKey == "local"))
+            deviceOrder.Add(("local", _engine.DeviceName));
+        int paletteIdx = 0;
+        foreach (var d in _engine.GetRemoteDevices())
+        {
+            if (d.Services.Count == 0) continue;
+            if (!deviceColors.ContainsKey(d.Id))
+            {
+                deviceColors[d.Id] = remotePalette[paletteIdx++ % remotePalette.Length];
+                deviceOrder.Add((d.Id, d.Name));
+            }
+        }
 
-        int innerW = leftW - 2;
-        int listY = y + 1;
-        int visible = Math.Max(1, h - 2);
+        buf.DrawBox(0, y, buf.Width, h, CellStyle.Cyan, CellStyle.Default);
+
+        int innerW = buf.Width - 2;
+        int appsW = Math.Clamp(innerW / 5, 12, 24);
+        int addrW = 21;
+        int nameAreaW = Math.Max(24, innerW - addrW - appsW - 4);
+        int addrX = 2 + nameAreaW + 1;
+        int appsX = addrX + addrW + 1;
+
+        // Table header row: "Service Name · N  ● Device1  ● Device2" | "Address" | "Apps"
+        int headerY = y + 1;
+        int hx = 2;
+        var titleText = T($"Service Name · {items.Count}", $"服务名称 · {items.Count}");
+        hx += buf.WriteText(hx, headerY, titleText, CellStyle.Dim, nameAreaW) + 2;
+        foreach (var (dk, dn) in deviceOrder)
+        {
+            if (hx >= addrX - 4) break;
+            var pill = $"● {dn}";
+            hx += buf.WriteText(hx, headerY, pill, deviceColors[dk], addrX - hx - 2) + 2;
+        }
+        buf.WriteText(addrX, headerY, T("Address", "地址"), CellStyle.Dim, addrW);
+        buf.WriteText(appsX, headerY, T("Apps", "已挂载"), CellStyle.Dim, appsW);
+
+        int listY = y + 2;
+        int visible = Math.Max(1, h - 3);
         AdjustScroll(items.Count, visible);
 
         for (int i = 0; i < visible && _scrollOffset + i < items.Count; i++)
@@ -944,168 +995,63 @@ public sealed class EmcpTui
             var item = items[idx];
             int rowY = listY + i;
 
-            if (item.IsHeader)
-            {
-                var dot = item.HeaderOnline ? "●" : "○";
-                var style = item.GroupKey == "local" ? CellStyle.BoldCyan : item.HeaderOnline ? CellStyle.BoldGreen : CellStyle.Dim;
-                var head = $"{dot} {item.HeaderTitle} ";
-                buf.WriteText(2, rowY, head, style, innerW - 2);
-                int subX = 2 + ScreenBuffer.DisplayWidth(head);
-                if (subX < leftW - 3)
-                    buf.WriteText(subX, rowY, $"({item.HeaderSub})", CellStyle.Dim, leftW - subX - 2);
-                continue;
-            }
-
             bool sel = idx == _selectedIndex;
             if (sel) buf.FillRect(1, rowY, innerW, 1, CellStyle.SelectedRow);
 
-            string badge;
-            CellStyle badgeStyle;
-            string name;
-            string meta;
+            var devStyle = deviceColors.TryGetValue(item.GroupKey, out var dc) ? dc : CellStyle.Cyan;
+            var rowStyle = sel ? CellStyle.SelectedRow : CellStyle.Default;
+            var boldRowStyle = sel ? CellStyle.SelectedRow : CellStyle.Bold;
+            var dimRowStyle = sel ? CellStyle.SelectedRow : CellStyle.Dim;
+
+            string svcName;
+            string devName = item.HeaderTitle;
+            string detail;
+            string address;
             IReadOnlySet<string> mounted;
 
             if (item.Local is { } loc)
             {
-                (badge, badgeStyle) = loc.Kind switch
-                {
-                    ServiceKind.Http => ("H", CellStyle.Cyan),
-                    ServiceKind.Stdio => ("S", CellStyle.Green),
-                    ServiceKind.Shell => ("$", CellStyle.Yellow),
-                    _ => ("C", CellStyle.Magenta)
-                };
-                name = loc.IsProjectLocal ? loc.Name + "*" : loc.Name;
-                meta = loc.Kind is ServiceKind.Shell or ServiceKind.Cli ? ""
-                    : loc.Probing ? "..."
-                    : loc.Probe is { Ok: true } p ? $"{p.Tools.Count}t"
-                    : loc.Probe is { Ok: false } ? T("err", "异常")
-                    : "";
+                svcName = loc.IsProjectLocal ? loc.Name + "*" : loc.Name;
+                detail = loc.Kind == ServiceKind.Shell
+                    ? T($"shell · {(_engine.ShellAdmin ? "Admin" : "User")}", $"shell · {(_engine.ShellAdmin ? "管理员" : "普通用户")}")
+                    : loc.Probing ? T("probing...", "检测中...")
+                    : loc.Probe is { Ok: true } p ? T($"{p.Tools.Count} tools", $"{p.Tools.Count} 个工具")
+                    : loc.Probe is { Ok: false } ? T("error", "异常")
+                    : FormatKind(loc.Kind);
+                address = loc.Port > 0 ? $"{localIp}:{loc.Port}" : "-";
                 mounted = loc.MountedApps;
             }
             else
             {
                 var rem = item.Remote!;
-                (badge, badgeStyle) = rem.Service.Kind switch
-                {
-                    "http" => ("H", CellStyle.Cyan),
-                    "stdio" => ("S", CellStyle.Green),
-                    "shell" => ("$", CellStyle.Yellow),
-                    _ => ("C", CellStyle.Magenta)
-                };
-                name = rem.Service.Name;
-                meta = rem.Service.ToolCount is { } tc ? $"{tc}t" : "";
+                svcName = rem.Service.Name;
+                detail = rem.Service.Kind == "shell"
+                    ? T("shell · User", "shell · 普通用户")
+                    : rem.Service.ToolCount is { } tc ? T($"{tc} tools", $"{tc} 个工具")
+                    : rem.Service.Kind;
+                address = rem.Service.Port > 0 ? $"{rem.DeviceIp}:{rem.Service.Port}" : "-";
                 mounted = rem.MountedApps;
             }
 
-            var cursor = sel ? "▸" : " ";
-            var rowStyle = sel ? CellStyle.SelectedRow : CellStyle.Default;
-            buf.WriteText(2, rowY, cursor, rowStyle, 1);
-            buf.WriteText(4, rowY, badge, sel ? CellStyle.SelectedRow : badgeStyle, 1);
+            int cx = 2;
+            cx += buf.WriteText(cx, rowY, sel ? "▸ " : "  ", rowStyle, 2);
+            cx += buf.WriteText(cx, rowY, "● ", sel ? CellStyle.SelectedRow : devStyle, 2);
+            int maxLeft = addrX - 2;
+            cx += buf.WriteText(cx, rowY, ScreenBuffer.Truncate(svcName, Math.Max(8, maxLeft - cx)), boldRowStyle, Math.Max(0, maxLeft - cx));
+            if (cx + 2 < maxLeft)
+            {
+                cx += buf.WriteText(cx, rowY, "  ", rowStyle, 2);
+                cx += buf.WriteText(cx, rowY, ScreenBuffer.Truncate(devName, Math.Max(4, maxLeft - cx)), sel ? CellStyle.SelectedRow : devStyle, Math.Max(0, maxLeft - cx));
+            }
+            if (!string.IsNullOrEmpty(detail) && cx + 3 < maxLeft)
+            {
+                buf.WriteText(cx, rowY, ScreenBuffer.Truncate($" · {detail}", maxLeft - cx), dimRowStyle, maxLeft - cx);
+            }
 
-            int nameColW = Math.Max(14, innerW - 34);
-            buf.WriteText(6, rowY, ScreenBuffer.Truncate(name, nameColW), rowStyle, nameColW);
-            if (!string.IsNullOrEmpty(meta))
-                buf.WriteText(6 + nameColW + 1, rowY, $"{meta,4}", sel ? CellStyle.SelectedRow : CellStyle.Dim, 6);
-
+            buf.WriteText(addrX, rowY, ScreenBuffer.Truncate(address, addrW), dimRowStyle, addrW);
             var appPills = FormatCompactApps(mounted);
-            int pillsX = 6 + nameColW + 8;
-            if (pillsX < leftW - 2)
-                buf.WriteText(pillsX, rowY, ScreenBuffer.Truncate(appPills, leftW - pillsX - 2), sel ? CellStyle.SelectedRow : CellStyle.Green, leftW - pillsX - 2);
-        }
-
-        DrawMcpInspector(buf, rightX, y, rightW, h, selectedItem);
-    }
-
-    private void DrawMcpInspector(ScreenBuffer buf, int x, int y, int w, int h, UnifiedItem? item)
-    {
-        buf.DrawBox(x, y, w, h, CellStyle.Dim, CellStyle.Default, T("Inspector", "详情"));
-        int ix = x + 2;
-        int iw = w - 4;
-        int row = y + 1;
-        int maxY = y + h - 1;
-
-        if (item is null || item.IsHeader)
-        {
-            buf.WriteText(ix, row + 1, T("Select an MCP service to inspect.", "请选择一项 MCP 查看详情。"), CellStyle.Dim, iw);
-            return;
-        }
-
-        if (item.Local is { } loc)
-        {
-            buf.WriteText(ix, row++, ScreenBuffer.Truncate(loc.Name, iw), CellStyle.BoldCyan, iw);
-            buf.WriteText(ix, row++, T($"Source   This Device ({loc.Kind})", $"来源：本机（{FormatKind(loc.Kind)}）"), CellStyle.Dim, iw);
-            buf.WriteText(ix, row++, T($"Port     {(loc.Port > 0 ? loc.Port.ToString() : "-")}  {(loc.Running ? "● shared" : "○ local")}",
-                $"端口：{(loc.Port > 0 ? loc.Port.ToString() : "-")}  {(loc.Running ? "● 已共享" : "○ 仅本机")}"),
-                loc.Running ? CellStyle.Green : CellStyle.Dim, iw);
-            buf.WriteText(ix, row++, T("Target   ", "目标：") + ScreenBuffer.Truncate(loc.Definition.Summary(), Math.Max(8, iw - 9)), CellStyle.Default, iw);
-            row++;
-
-            DrawInspectorMounts(buf, ix, ref row, maxY - 5, iw, loc.MountedApps);
-
-            if (row < maxY - 1)
-            {
-                row++;
-                if (loc.Probe is { Ok: true } p)
-                {
-                    buf.WriteText(ix, row++, T($"Tools ({p.Tools.Count} · {p.LatencyMs}ms)", $"工具（{p.Tools.Count} 个 · {p.LatencyMs}ms）"), CellStyle.Bold, iw);
-                    foreach (var t in p.Tools)
-                    {
-                        if (row >= maxY) break;
-                        buf.WriteText(ix, row++, $" • {t.Name}", CellStyle.Dim, iw);
-                    }
-                }
-                else if (loc.Probe is { Ok: false } err)
-                {
-                    buf.WriteText(ix, row++, T("Probe Error", "检测失败"), CellStyle.BoldRed, iw);
-                    if (row < maxY) buf.WriteText(ix, row++, ScreenBuffer.Truncate(err.Error, iw), CellStyle.Red, iw);
-                }
-            }
-        }
-        else if (item.Remote is { } rem)
-        {
-            buf.WriteText(ix, row++, ScreenBuffer.Truncate(rem.Service.Name, iw), CellStyle.BoldGreen, iw);
-            buf.WriteText(ix, row++, T($"Device   {rem.DeviceName} ({rem.DeviceIp})", $"设备：{rem.DeviceName} ({rem.DeviceIp})"), CellStyle.Dim, iw);
-            buf.WriteText(ix, row++, T($"Endpoint :{rem.Service.Port}{rem.Service.Path}", $"地址：:{rem.Service.Port}{rem.Service.Path}"), CellStyle.Default, iw);
-            buf.WriteText(ix, row++, T($"Status   {(rem.Service.Running ? "● Ready" : "○ Offline")}",
-                $"状态：{(rem.Service.Running ? "● 就绪" : "○ 离线")}"),
-                rem.Service.Running ? CellStyle.Green : CellStyle.Yellow, iw);
-            row++;
-
-            DrawInspectorMounts(buf, ix, ref row, maxY - 5, iw, rem.MountedApps);
-
-            if (row < maxY - 1)
-            {
-                row++;
-                var count = rem.Service.Tools?.Count ?? rem.Service.ToolCount ?? 0;
-                buf.WriteText(ix, row++, T($"Tools ({count})", $"工具（{count} 个）"), CellStyle.Bold, iw);
-                if (rem.Service.Tools is { Count: > 0 })
-                {
-                    foreach (var t in rem.Service.Tools)
-                    {
-                        if (row >= maxY) break;
-                        buf.WriteText(ix, row++, $" • {t.Name}", CellStyle.Dim, iw);
-                    }
-                }
-            }
-        }
-    }
-
-    private void DrawInspectorMounts(ScreenBuffer buf, int ix, ref int row, int stopY, int iw, IReadOnlySet<string> mounted)
-    {
-        if (row >= stopY) return;
-        buf.WriteText(ix, row++, T("AI Tools (Enter to mount)", "已挂载 AI 工具（Enter 管理）"), CellStyle.Bold, iw);
-        var apps = _engine.GetAppSummaries()
-            .OrderByDescending(a => a.Installed)
-            .ThenByDescending(a => mounted.Contains(a.Id))
-            .ToList();
-        foreach (var a in apps)
-        {
-            if (row >= stopY) break;
-            if (!a.Installed && !mounted.Contains(a.Id)) continue;
-            bool on = mounted.Contains(a.Id);
-            var chk = on ? "[x]" : "[ ]";
-            var hot = a.HasHotReloadGateway ? T(" [hot]", " [热加载]") : "";
-            buf.WriteText(ix, row++, $" {chk} {a.Name}{hot}", on ? CellStyle.Green : CellStyle.Dim, iw);
+            if (!string.IsNullOrEmpty(appPills))
+                buf.WriteText(appsX, rowY, ScreenBuffer.Truncate(appPills, appsW), sel ? CellStyle.SelectedRow : CellStyle.Green, appsW);
         }
     }
 
@@ -1186,32 +1132,15 @@ public sealed class EmcpTui
             buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
         }
 
-        // Right pane: Hot-Reload Gateway Status + Activity Log
-        int gwH = Math.Min(7, Math.Max(5, h / 3));
-        var gws = _engine.GetGatewayInfos();
-        buf.DrawBox(leftW, y, rightW, gwH, CellStyle.Dim, CellStyle.Default, T("Hot-Reload Status", "热加载状态"));
+        // Right pane: full-height Activity Log
         int rx = leftW + 2;
         int rw = rightW - 4;
-        int grow = y + 1;
-        foreach (var g in gws)
-        {
-            if (grow >= y + gwH - 1) break;
-            var dot = g.Listening ? "●" : "○";
-            var testBadge = _lastGatewayTests?.FirstOrDefault(t => t.AppId == g.AppId) is { } tr
-                ? (tr.Ok ? $" ✓ {tr.LatencyMs}ms" : T(" ✗ fail", " ✗ 失败"))
-                : "";
-            buf.WriteText(rx, grow++, $"{dot} {g.AppName,-16} {(g.Listening ? $":{g.Port}" : T("idle", "未启动")),-8} {T($"backends:{g.HostedBackends}", $"后端:{g.HostedBackends}")}{testBadge}",
-                g.Listening ? CellStyle.Green : CellStyle.Dim, rw);
-        }
-
-        int logY = y + gwH;
-        int logH = h - gwH;
         var logs = _engine.GetLogs();
-        buf.DrawBox(leftW, logY, rightW, logH, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
-        int lrow = logY + 1;
-        int visibleLogs = Math.Max(1, logH - 2);
+        buf.DrawBox(leftW, y, rightW, h, CellStyle.Dim, CellStyle.Default, T("Activity Log", "运行日志"));
+        int lrow = y + 1;
+        int visibleLogs = Math.Max(1, h - 2);
         int start = Math.Max(0, logs.Count - visibleLogs);
-        for (int i = start; i < logs.Count && lrow < logY + logH - 1; i++)
+        for (int i = start; i < logs.Count && lrow < y + h - 1; i++)
         {
             var e = logs[i];
             var style = e.Level switch
@@ -1242,8 +1171,8 @@ public sealed class EmcpTui
     private void DrawModal(ScreenBuffer buf)
     {
         int mw = Math.Min(buf.Width - 4, 72);
-        int desiredH = _modal is ModalKind.AddMcp or ModalKind.ConnectNetwork
-            ? Math.Max(14, _formFields.Count * 2 + 5)
+        int desiredH = _modal is ModalKind.AddMcp or ModalKind.ConnectNetwork or ModalKind.EditHostname
+            ? Math.Max(8, _formFields.Count * 2 + 5)
             : 18;
         int mh = Math.Min(buf.Height - 2, desiredH);
         int mx = (buf.Width - mw) / 2;
@@ -1294,14 +1223,18 @@ public sealed class EmcpTui
 
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
+            case ModalKind.EditHostname:
                 bool hasOptions = _formFields.Any(f => f.Options is { Count: > 0 });
                 var hint = hasOptions
                     ? T("↑↓ Next   ←→/Space Toggle   Enter Submit   Esc Cancel", "↑↓ 切换字段   ←→/Space 切换选项   Enter 提交   Esc 取消")
                     : T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   Enter 提交   Esc 取消");
                 buf.WriteText(mx + 2, my + 1, hint, CellStyle.Dim, innerW);
-                for (int i = 0; i < _formFields.Count; i++)
+                int maxVisibleFields = Math.Max(1, (mh - 4) / 2);
+                int fieldOffset = Math.Clamp(_formFieldIndex - maxVisibleFields + 1, 0, Math.Max(0, _formFields.Count - maxVisibleFields));
+                for (int vi = 0; vi < maxVisibleFields && fieldOffset + vi < _formFields.Count; vi++)
                 {
-                    int fy = my + 3 + i * 2;
+                    int i = fieldOffset + vi;
+                    int fy = my + 3 + vi * 2;
                     if (fy + 1 >= my + mh - 1) break;
                     var f = _formFields[i];
                     bool active = i == _formFieldIndex;

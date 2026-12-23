@@ -24,6 +24,8 @@ public sealed class EmcpSettings
     public Dictionary<string, DateTimeOffset> ClaudeBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
     public List<string> UntrustedNetworks { get; set; } = [];
     public List<EmcpNetworkConfig> SavedNetworks { get; set; } = [];
+    public string? CustomHostname { get; set; }
+    public string? Language { get; set; }
     public bool AutoRegisterGateways { get; set; } = true;
 
     public void Normalize()
@@ -160,6 +162,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         _files = new JsonFileStore(_dataDir, _lock, McpJson.Indented);
         _settings = _files.Load<EmcpSettings>("settings.json") ?? new EmcpSettings();
         _settings.Normalize();
+        if (!EmcpLang.HasExplicitOverride && !string.IsNullOrWhiteSpace(_settings.Language))
+            EmcpLang.SetLanguage(_settings.Language);
         _deviceId = LoadOrCreateDeviceId();
         _adapters = CliAppAdapters.CreateAll(_env);
         _network = new StandaloneNetworkHost(msg => Log("NET", msg), gatewayPort, enableNetworkServices);
@@ -182,7 +186,40 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     public string DataDirectory => _dataDir;
     public string DeviceId => _deviceId;
-    public string DeviceName => Environment.MachineName;
+    public string DeviceName
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return string.IsNullOrWhiteSpace(_settings.CustomHostname)
+                    ? Environment.MachineName
+                    : _settings.CustomHostname.Trim();
+            }
+        }
+    }
+
+    public void SetHostname(string? hostname)
+    {
+        var clean = string.IsNullOrWhiteSpace(hostname) ? null : hostname.Trim();
+        lock (_lock)
+        {
+            _settings.CustomHostname = clean;
+        }
+        SaveSettings();
+        Log("CFG", $"Hostname set to {DeviceName}");
+    }
+
+    public void SetLanguage(string lang)
+    {
+        var normalized = lang.Trim().StartsWith("zh", StringComparison.OrdinalIgnoreCase) ? "zh" : "en";
+        EmcpLang.SetLanguage(normalized);
+        lock (_lock)
+        {
+            _settings.Language = normalized;
+        }
+        SaveSettings();
+    }
     public StandaloneNetworkHost Network => _network;
     public AntigravityMcpGateway ClaudeGateway => _claudeGateway;
     public AntigravityMcpGateway CodexGateway => _codexGateway;
@@ -261,8 +298,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             _ = Task.Run(EnsureInstalledGatewaysRegisteredAsync, _cts.Token);
         }
 
-        // 自动启动配置了 AutoStart 的 EasyTier 网络
-        foreach (var net in _settings.SavedNetworks.Where(n => n.AutoStart).ToList())
+        // 自动连接所有已保存且未被用户手动关闭的 EasyTier 网络
+        foreach (var net in _settings.SavedNetworks.Where(n => !n.ManuallyStopped).ToList())
         {
             var (ok, msg) = await _network.StartManagedNetworkAsync(net, ct).ConfigureAwait(false);
             Log(ok ? "NET" : "WARN", msg);
@@ -1224,7 +1261,11 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     public async Task<(bool Ok, string Message)> SaveAndStartNetworkAsync(EmcpNetworkConfig config, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(config.Name)) return (false, "Network name is required");
-        if (string.IsNullOrWhiteSpace(config.Id)) config.Id = ServiceIds.FromName(config.Name);
+        if (string.IsNullOrWhiteSpace(config.Id))
+            config.Id = ServiceIds.FromName(string.IsNullOrWhiteSpace(config.ConfigName) ? config.Name : config.ConfigName);
+        if (string.IsNullOrWhiteSpace(config.Hostname))
+            config.Hostname = DeviceName;
+        config.ManuallyStopped = false;
         config.AutoStart = true;
         lock (_lock)
         {
@@ -1241,7 +1282,11 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         lock (_lock)
         {
             cfg = _settings.SavedNetworks.FirstOrDefault(n => string.Equals(n.Id, id, StringComparison.Ordinal));
-            if (cfg is not null) cfg.AutoStart = true;
+            if (cfg is not null)
+            {
+                cfg.ManuallyStopped = false;
+                cfg.AutoStart = true;
+            }
         }
         if (cfg is null) return (false, $"Saved network '{id}' not found");
         SaveSettings();
@@ -1253,7 +1298,11 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         lock (_lock)
         {
             var cfg = _settings.SavedNetworks.FirstOrDefault(n => string.Equals(n.Id, id, StringComparison.Ordinal));
-            if (cfg is not null) cfg.AutoStart = false;
+            if (cfg is not null)
+            {
+                cfg.ManuallyStopped = true;
+                cfg.AutoStart = false;
+            }
         }
         SaveSettings();
         return await _network.StopManagedNetworkAsync(id).ConfigureAwait(false);

@@ -271,13 +271,22 @@ public sealed class EmcpTests
             Assert.Equal(string.Empty, frame2.BuildAnsiFrame(frame));
         }
 
-        // System tab must render Run Hot-Reload Self-Test exactly once, avoid ⚡ width mismatch, and use clear CLI tool label
+        // System tab must render Run Hot-Reload Self-Test once, omit Hot-Reload Status, show Hostname & Show CLI Tools
         tui.CurrentTab = TuiTab.System;
         var sysText = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Equal(1, sysText.Split("Run Hot-Reload Self-Test", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("⚡", sysText);
+        Assert.DoesNotContain("Hot-Reload Status", sysText);
+        Assert.Contains("Hostname:", sysText);
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
+
+        // MCPs tab must render full-width desktop-style table (Service Name · + Address, no Inspector)
+        tui.CurrentTab = TuiTab.Mcps;
+        var mcpsTable = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Service Name ·", mcpsTable);
+        Assert.Contains("Address", mcpsTable);
+        Assert.DoesNotContain("Inspector", mcpsTable);
 
         // Open Mount & Actions modal with Space (equivalent to Enter): must ONLY show installed CLIs (no "(not found)" rows)
         Directory.CreateDirectory(Path.Combine(env.Home, ".claude"));
@@ -303,9 +312,11 @@ public sealed class EmcpTests
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
-        // Open Connect EasyTier Network modal and verify Peer Protocol selector + portless Peer Address placeholder + Proxy Protocol & FEC
+        // Open Connect EasyTier Network modal and verify Config Name + Hostname + Peer Protocol + Peer Address + Proxy Protocol & FEC
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Config Name (optional):", connectFrame);
+        Assert.Contains("Hostname (optional):", connectFrame);
         Assert.Contains("Peer Protocol:", connectFrame);
         Assert.Contains("[ < TCP >", connectFrame);
         Assert.Contains("Peer Address:", connectFrame);
@@ -316,8 +327,10 @@ public sealed class EmcpTests
         Assert.Contains("FEC (UDP Error Correction):", connectFrame);
         Assert.Contains("[ < Off >", connectFrame);
 
-        // Toggle Peer Protocol (index 2) to UDP -> QUIC -> WS -> WSS -> FakeTCP, then edit Peer Address (index 3) with left/right cursor
+        // Toggle Peer Protocol (index 4) to WSS, edit Peer Address (index 5) with left/right cursor
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Network Name
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Secret
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Hostname
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Protocol
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // UDP
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // QUIC
@@ -326,7 +339,6 @@ public sealed class EmcpTests
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Address
         foreach (var ch in "1.2.4")
             await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
-        // Move cursor left twice (before ".4"), insert ".3", verify caret renders mid-string, then move to End
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('.', ConsoleKey.OemPeriod, false, false, false));
@@ -336,7 +348,7 @@ public sealed class EmcpTests
         Assert.Contains("[ 1.2.3▏.4", midCursorFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.End, false, false, false));
 
-        // Navigate down to TCP Proxy Protocol (index 5) and toggle to KCP -> QUIC, then down to FEC (index 6) and toggle On
+        // Navigate down to TCP Proxy Protocol (index 7) and toggle to QUIC, then FEC (index 8) On
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Static IPv4
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // TCP Proxy Protocol
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // KCP
@@ -357,13 +369,13 @@ public sealed class EmcpTests
         Assert.DoesNotContain("(Enter to switch)", sysWithUninstall);
         Assert.Contains("\x1b[0;1;31m   × Uninstall emcp...", sysBuf.BuildAnsiFrame());
 
-        engine.MarkUpdateInstalled("1.0.8");
+        engine.MarkUpdateInstalled("1.0.14");
         var restartFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Restart emcp (v1.0.8)", restartFrame);
+        Assert.Contains("Restart emcp (v1.0.14)", restartFrame);
         Assert.DoesNotContain("Install Update", restartFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         Assert.True(tui.RestartRequested);
-        for (int s = 0; s < 6; s++)
+        for (int s = 0; s < 7; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var uninstallModal = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
@@ -378,7 +390,8 @@ public sealed class EmcpTests
         tui.CurrentTab = TuiTab.Mcps;
         var zhFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("emcp — MCP 共享终端工具", zhFrame);
-        Assert.Contains("详情", zhFrame);
+        Assert.Contains("服务名称 ·", zhFrame);
+        Assert.Contains("地址", zhFrame);
         EmcpLang.SetLanguage(null);
     }
 
@@ -659,30 +672,46 @@ public sealed class EmcpTests
         var dataDir = Path.Combine(tmp.Path, "data");
         var env = MakeTempEnv(tmp.Path);
 
-        // Save a network (even if easytier-core isn't present in test env, SaveAndStartNetworkAsync persists it with AutoStart=true)
+        // Save a network with ConfigName + Hostname + Language preference, verify persistence across restart
+        EmcpLang.SetLanguage(null);
         await using (var engine1 = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false))
         {
-            await engine1.SaveAndStartNetworkAsync(new Emcp.Net.EmcpNetworkConfig
+            engine1.SetHostname("MacBookKiller");
+            engine1.SetLanguage("zh");
+            Assert.Equal("MacBookKiller", engine1.DeviceName);
+            Assert.True(EmcpLang.IsZh);
+
+            var cfg = new Emcp.Net.EmcpNetworkConfig
             {
+                ConfigName = "Home Lab",
                 Name = "Private",
                 Secret = "sec",
+                Hostname = "MacBookKiller",
                 PeerProtocol = "wss",
                 PeerUrl = "lan.05s.us"
-            });
+            };
+            var args = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(cfg);
+            Assert.Contains("--hostname", args);
+            Assert.Contains("MacBookKiller", args);
+
+            await engine1.SaveAndStartNetworkAsync(cfg);
             Assert.Single(engine1.SavedNetworks);
-            Assert.True(engine1.SavedNetworks[0].AutoStart);
+            Assert.False(engine1.SavedNetworks[0].ManuallyStopped);
         }
 
-        // Simulate restart: new engine loads saved network and Network tab displays it
+        // Simulate restart: clear in-memory language override, new engine restores saved Language, Hostname, and SavedNetworks
+        EmcpLang.SetLanguage(null);
         await using var engine2 = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false);
+        Assert.True(EmcpLang.IsZh);
+        Assert.Equal("MacBookKiller", engine2.DeviceName);
         Assert.Single(engine2.SavedNetworks);
-        Assert.Equal("Private", engine2.SavedNetworks[0].Name);
-        Assert.True(engine2.SavedNetworks[0].AutoStart);
+        Assert.Equal("Home Lab", engine2.SavedNetworks[0].DisplayName);
+        Assert.False(engine2.SavedNetworks[0].ManuallyStopped);
 
         EmcpLang.SetLanguage("en");
         var tui = new EmcpTui(engine2) { CurrentTab = TuiTab.Network };
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Connect Private (lan.05s.us)", netFrame);
+        Assert.Contains("Connect Home Lab (lan.05s.us)", netFrame);
         EmcpLang.SetLanguage(null);
     }
 }
