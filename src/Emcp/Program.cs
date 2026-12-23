@@ -11,7 +11,7 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.17";
+    public const string AppVersion = "1.0.19";
 
     internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
     {

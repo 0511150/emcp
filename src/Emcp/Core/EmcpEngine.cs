@@ -1207,7 +1207,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         return next;
     }
 
-    public bool ToggleShellAdmin()
+    public async Task<bool> ToggleShellAdminAsync()
     {
         bool val;
         lock (_lock)
@@ -1216,6 +1216,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             val = _settings.Core.ShellAdmin;
         }
         SaveSettings();
+        await SyncGatewayAsync().ConfigureAwait(false);
         return val;
     }
 

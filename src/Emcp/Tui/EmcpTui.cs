@@ -31,8 +31,6 @@ public sealed class EmcpTui
     private bool _running;
     private int _dirty = 1;
 
-    private IReadOnlyList<GatewayTestResult>? _lastGatewayTests;
-
     // Modals
     private ModalKind _modal = ModalKind.None;
     private int _modalSelection;
@@ -321,19 +319,9 @@ public sealed class EmcpTui
                     var (ok, msg) = await _engine.ApplyAvailableUpdateAsync(ct).ConfigureAwait(false);
                     SetStatus(msg, !ok);
                     break;
-                case "test_gw":
-                    SetStatus(T("Testing hot-reload gateways...", "正在自检热加载网关..."));
-                    _lastGatewayTests = await _engine.TestHotReloadGatewaysAsync(ct).ConfigureAwait(false);
-                    int passed = _lastGatewayTests.Count(r => r.Ok);
-                    SetStatus(T($"Self-test complete: {passed}/{_lastGatewayTests.Count} passed", $"自检完成：{passed}/{_lastGatewayTests.Count} 正常"));
-                    break;
                 case "cli_mode":
                     var mode = _engine.CycleCliDisplayMode();
                     SetStatus(T($"Show CLI tools in MCP list: {FormatCliMode(mode)}", $"命令行工具显示：{FormatCliMode(mode)}"));
-                    break;
-                case "admin_shell":
-                    bool on = _engine.ToggleShellAdmin();
-                    SetStatus(T($"Admin Shell: {(on ? "ON" : "OFF")}", $"管理员终端：{(on ? "开启" : "关闭")}"));
                     break;
                 case "hostname":
                     OpenEditHostnameModal();
@@ -386,9 +374,7 @@ public sealed class EmcpTui
         return
         [
             updateOrRestart,
-            new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
-            new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
             new("hostname", T($"Hostname: {_engine.DeviceName}", $"节点名：{_engine.DeviceName}")),
             new("lang", T("Language: English", "界面语言：简体中文")),
             new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
@@ -421,6 +407,9 @@ public sealed class EmcpTui
             var tag = a.HasHotReloadGateway ? T("[hot-reload]", "[热加载]") : T("[config]", "[配置文件]");
             rows.Add(("app", a.Id, $"{a.Name,-18}  {tag}", on, on));
         }
+
+        if (_mountLocalRow is { Kind: ServiceKind.Shell })
+            rows.Add(("act", "shell_admin", T($"Admin rights: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员权限：{(_engine.ShellAdmin ? "开启" : "关闭")}"), _engine.ShellAdmin, _engine.ShellAdmin));
 
         if (_mountLocalRow is { Kind: ServiceKind.Http or ServiceKind.Stdio })
             rows.Add(("act", "probe", T("↻ Probe Tools Now", "↻ 立即检测工具"), false, false));
@@ -663,6 +652,10 @@ public sealed class EmcpTui
                     {
                         switch (item.Id)
                         {
+                            case "shell_admin":
+                                bool adminOn = await _engine.ToggleShellAdminAsync().ConfigureAwait(false);
+                                SetStatus(T($"Full Shell Access admin rights: {(adminOn ? "ON" : "OFF")}", $"本机 Full Shell Access 管理员权限：{(adminOn ? "开启" : "关闭")}"));
+                                break;
                             case "probe":
                                 if (_mountLocalRow is not null)
                                 {

@@ -272,13 +272,14 @@ public sealed class EmcpTests
             Assert.Equal(string.Empty, frame2.BuildAnsiFrame(frame));
         }
 
-        // System tab must render Run Hot-Reload Self-Test once, omit Hot-Reload Status, show Hostname & Show CLI Tools
+        // System tab must omit Hot-Reload Status, Register Hot-Reload Gateways, Run Hot-Reload Self-Test, Admin Shell; show Hostname & Show CLI Tools
         tui.CurrentTab = TuiTab.System;
         var sysText = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Equal(1, sysText.Split("Run Hot-Reload Self-Test", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("⚡", sysText);
         Assert.DoesNotContain("Hot-Reload Status", sysText);
         Assert.DoesNotContain("Register Hot-Reload Gateways", sysText);
+        Assert.DoesNotContain("Run Hot-Reload Self-Test", sysText);
+        Assert.DoesNotContain("Admin Shell:", sysText);
         Assert.Contains("Hostname:", sysText);
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
@@ -379,7 +380,7 @@ public sealed class EmcpTests
         Assert.DoesNotContain("Install Update", restartFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         Assert.True(tui.RestartRequested);
-        for (int s = 0; s < 6; s++)
+        for (int s = 0; s < 4; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var uninstallModal = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
