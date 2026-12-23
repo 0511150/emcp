@@ -257,7 +257,7 @@ public sealed class EmcpTests
             var frame = tui.RenderFrame(108, 28);
             var lines = frame.ToPlainLines();
             Assert.Equal(28, lines.Length);
-            Assert.Contains($"emcp — A TUI for MCP sharing  v{Emcp.Program.AppVersion}", lines[0]);
+            Assert.Contains($"emcp — A TUI for MCP sharing · v{Emcp.Program.AppVersion}", lines[0]);
             Assert.Contains("IP:", lines[0]);
             Assert.DoesNotContain("Virtual Net", lines[0]);
             Assert.DoesNotContain("Peers:", lines[0]);
@@ -372,9 +372,10 @@ public sealed class EmcpTests
         Assert.DoesNotContain("(Enter to switch)", sysWithUninstall);
         Assert.Contains("\x1b[0;1;31m   × Uninstall emcp...", sysBuf.BuildAnsiFrame());
 
-        engine.MarkUpdateInstalled("1.0.14");
+        engine.MarkUpdateInstalled("1.0.18");
         var restartFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Restart emcp (v1.0.14)", restartFrame);
+        Assert.Contains($"v{Emcp.Program.AppVersion} -> v1.0.18", restartFrame);
+        Assert.Contains("Restart · ", restartFrame);
         Assert.DoesNotContain("Install Update", restartFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         Assert.True(tui.RestartRequested);

@@ -535,7 +535,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         {
             foreach (var n in detected)
             {
-                n.Trusted = !_untrustedNetworkIds.Contains(n.NetworkId);
+                n.Trusted = true;
             }
             changed = !NetworksEqual(_networks, detected);
             _networks = detected;

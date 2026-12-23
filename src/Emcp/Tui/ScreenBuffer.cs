@@ -20,6 +20,10 @@ public readonly record struct CellStyle(string AnsiPrefix)
     public static readonly CellStyle BoldRed = new("\x1b[0;1;31m");
     public static readonly CellStyle Magenta = new("\x1b[0;35m");
     public static readonly CellStyle HeaderBar = new("\x1b[0;1;97;44m");
+    public static readonly CellStyle HeaderStrike = new("\x1b[0;9;37;44m");
+    public static readonly CellStyle HeaderNewVer = new("\x1b[0;1;4;93;44m");
+    public static readonly CellStyle StrikeDim = new("\x1b[0;9;90m");
+    public static readonly CellStyle UnderlineCyan = new("\x1b[0;1;4;36m");
     public static readonly CellStyle TabActive = new("\x1b[0;1;30;46m");
     public static readonly CellStyle TabInactive = new("\x1b[0;37;100m");
     public static readonly CellStyle SelectedRow = new("\x1b[0;1;97;44m");

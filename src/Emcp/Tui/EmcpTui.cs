@@ -301,13 +301,6 @@ public sealed class EmcpTui
                 await _engine.RefreshRemotesAsync().ConfigureAwait(false);
                 SetStatus(T("Refreshed interfaces and peers", "已刷新虚拟网卡与对端设备"));
             }
-            else if (act.Id.StartsWith("trust:", StringComparison.Ordinal))
-            {
-                var netId = act.Id["trust:".Length..];
-                bool trusted = _engine.Network.ToggleNetworkTrust(netId);
-                await _engine.SyncGatewayAsync().ConfigureAwait(false);
-                SetStatus(T($"Trust updated: {(trusted ? "TRUSTED" : "UNTRUSTED")}", $"信任状态已更新：{(trusted ? "已信任" : "未信任")}"));
-            }
             return;
         }
 
@@ -377,12 +370,6 @@ public sealed class EmcpTui
             list.Add(new("stop_net:" + m.Id, T($"■ Stop {m.Config.DisplayName}", $"■ 停止 {m.Config.DisplayName}")));
         }
         list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
-
-        foreach (var n in _engine.Network.GetNetworksSnapshot())
-        {
-            var trust = n.Trusted ? T("TRUSTED", "已信任") : T("UNTRUSTED", "未信任");
-            list.Add(new("trust:" + n.NetworkId, $"{n.DisplayName} ({n.Ipv4}) [{trust}]"));
-        }
         return list;
     }
 
@@ -391,10 +378,10 @@ public sealed class EmcpTui
         var installedVer = _engine.InstalledUpdateVersion;
         var upd = _engine.AvailableUpdate;
         MenuAction updateOrRestart = installedVer is not null
-            ? new("restart", T($"↻ Restart emcp (v{installedVer})", $"↻ 重启 emcp（v{installedVer}）"), Highlight: true)
+            ? new("restart", T($"↻ Restart · v{Program.AppVersion} -> v{installedVer}", $"↻ 重启生效 · v{Program.AppVersion} -> v{installedVer}"), Highlight: true)
             : upd is not null
-                ? new("update", T($"↑ Install Update v{upd.LatestVersion} (current v{Program.AppVersion})", $"↑ 立即更新至 v{upd.LatestVersion}（当前 v{Program.AppVersion}）"), Highlight: true)
-                : new("update", T($"↻ Check for Updates (v{Program.AppVersion})", $"↻ 检查更新（当前 v{Program.AppVersion}）"));
+                ? new("update", T($"↑ Update · v{Program.AppVersion} -> v{upd.LatestVersion}", $"↑ 立即更新 · v{Program.AppVersion} -> v{upd.LatestVersion}"), Highlight: true)
+                : new("update", T($"↻ Check for Updates · v{Program.AppVersion}", $"↻ 检查更新 · v{Program.AppVersion}"));
 
         return
         [
@@ -953,8 +940,20 @@ public sealed class EmcpTui
     private void DrawHeader(ScreenBuffer buf)
     {
         buf.FillRect(0, 0, buf.Width, 1, CellStyle.HeaderBar);
-        var title = T("emcp — A TUI for MCP sharing", "emcp — MCP 共享终端工具") + $"  v{Program.AppVersion}";
-        buf.WriteText(1, 0, title, CellStyle.HeaderBar, buf.Width - 2);
+        var baseTitle = T("emcp — A TUI for MCP sharing", "emcp — MCP 共享终端工具");
+        int x = 1;
+        x += buf.WriteText(x, 0, baseTitle + " · ", CellStyle.HeaderBar, buf.Width - x);
+        var nextVer = _engine.InstalledUpdateVersion ?? _engine.AvailableUpdate?.LatestVersion;
+        if (nextVer is not null)
+        {
+            x += buf.WriteText(x, 0, $"v{Program.AppVersion}", CellStyle.HeaderStrike, buf.Width - x);
+            x += buf.WriteText(x, 0, " -> ", CellStyle.HeaderBar, buf.Width - x);
+            x += buf.WriteText(x, 0, $"v{nextVer}", CellStyle.HeaderNewVer, buf.Width - x);
+        }
+        else
+        {
+            x += buf.WriteText(x, 0, $"v{Program.AppVersion}", CellStyle.HeaderBar, buf.Width - x);
+        }
 
         var nets = _engine.Network.GetNetworksSnapshot();
         var ips = nets.Where(n => n.Running && !string.IsNullOrEmpty(n.Ipv4))
@@ -962,9 +961,8 @@ public sealed class EmcpTui
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var ipText = ips.Count > 0 ? $"IP: {string.Join(", ", ips)}" : "IP: -";
-        var upd = _engine.AvailableUpdate is { } u ? T($"  │  ↑ v{u.LatestVersion}", $"  │  ↑ 新版本 v{u.LatestVersion}") : "";
-        var right = $" {ipText}{upd} ";
-        int minX = ScreenBuffer.DisplayWidth(title) + 3;
+        var right = $" {ipText} ";
+        int minX = x + 2;
         int rx = Math.Max(minX, buf.Width - ScreenBuffer.DisplayWidth(right) - 1);
         if (rx < buf.Width)
             buf.WriteText(rx, 0, right, CellStyle.HeaderBar, buf.Width - rx);
@@ -1180,8 +1178,24 @@ public sealed class EmcpTui
             bool sel = i == _selectedIndex;
             if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
             var a = actions[i];
-            var style = sel ? CellStyle.SelectedRow : a.Danger ? CellStyle.BoldRed : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
-            buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
+            var nextVer = a.Id is "update" or "restart" ? (_engine.InstalledUpdateVersion ?? _engine.AvailableUpdate?.LatestVersion) : null;
+            if (nextVer is not null && !sel)
+            {
+                var prefix = a.Id == "restart"
+                    ? T("   ↻ Restart · ", "   ↻ 重启生效 · ")
+                    : T("   ↑ Update · ", "   ↑ 立即更新 · ");
+                int cx = 2;
+                cx += buf.WriteText(cx, row, prefix, CellStyle.Default, lw);
+                cx += buf.WriteText(cx, row, $"v{Program.AppVersion}", CellStyle.StrikeDim, Math.Max(0, 2 + lw - cx));
+                cx += buf.WriteText(cx, row, " -> ", CellStyle.Dim, Math.Max(0, 2 + lw - cx));
+                buf.WriteText(cx, row, $"v{nextVer}", CellStyle.UnderlineCyan, Math.Max(0, 2 + lw - cx));
+                row++;
+            }
+            else
+            {
+                var style = sel ? CellStyle.SelectedRow : a.Danger ? CellStyle.BoldRed : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
+                buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
+            }
         }
 
         // Right pane: full-height Activity Log
