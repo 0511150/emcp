@@ -1761,7 +1761,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         bool codexSock = codexAdapter is not null && File.Exists(codexAdapter.ControlSocketPath);
         AddGatewayInfo(list, "codex", "Codex CLI / App", "compat meta-tools + list_changed + control socket + config.toml", _codexGateway, codexSock);
         AddGatewayInfo(list, "kimi", "Kimi Code CLI", "compat meta-tools + ~/.kimi-code/mcp.json", _kimiGateway, false);
-        AddGatewayInfo(list, "grok", "Grok Build CLI", "compat meta-tools + ~/.grok/config.toml", _grokGateway, false);
+        AddGatewayInfo(list, "grok", "Grok Build CLI", "compat meta-tools + ~/.cursor/mcp.json", _grokGateway, false);
         return list;
     }
 

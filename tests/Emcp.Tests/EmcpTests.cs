@@ -916,5 +916,11 @@ public sealed class EmcpTests
             Assert.InRange(g.Port, 65002, 65535);
         });
         Assert.Equal(2, gws.Select(g => g.Port).Distinct().Count());
+
+        // Grok Build uses ~/.cursor/mcp.json (same as Desktop)
+        var grokAdapter = AppAdapters.CreateAll(env).Single(a => a.Id == "grok");
+        Assert.Equal(Path.Combine(env.Home, ".cursor", "mcp.json"), grokAdapter.ConfigPath);
+        grokAdapter.Upsert("probe", McpDefinition.ForUrl("http://127.0.0.1:65020/mcp"));
+        Assert.Single(grokAdapter.Read(), e => e.Name == "probe" && e.Definition.Url == "http://127.0.0.1:65020/mcp");
     }
 }

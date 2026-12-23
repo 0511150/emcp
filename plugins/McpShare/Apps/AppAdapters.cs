@@ -93,6 +93,36 @@ internal sealed class ClaudeCodeAdapter(AppEnvironment env)
 }
 
 /// <summary>
+/// Grok Build（xAI，原 Cursor）：桌面端与 CLI 均读取 ~/.cursor/mcp.json（<c>mcpServers</c> 对象，远程用 <c>url</c> 与 <c>headers</c>）。
+/// </summary>
+internal sealed class GrokBuildAdapter(AppEnvironment env)
+    : JsonAppAdapter("grok", "Grok Build", Path.Combine(env.Home, ".cursor", "mcp.json"), "mcpServers")
+{
+    private readonly AppEnvironment _env = env;
+
+    public override bool IsInstalled() =>
+        File.Exists(ConfigPath)
+        || Directory.Exists(Path.Combine(_env.Home, ".cursor"))
+        || Directory.Exists(_env.GrokHome ?? Path.Combine(_env.Home, ".grok"))
+        || McpShare.Mcp.ProcessLauncher.Resolve("grok") is not null
+        || File.Exists(Path.Combine(_env.Home, ".grok", "bin", "grok"));
+
+    protected override McpDefinition? Parse(JsonObject o)
+    {
+        if (Str(o, "url") is not null)
+            return ParseRemote(o, "url", Str(o, "type") == "sse" ? McpTransport.Sse : McpTransport.Http);
+        return ParseStdio(o);
+    }
+
+    protected override JsonObject Build(McpDefinition d)
+    {
+        var o = new JsonObject();
+        if (d.IsRemote) PutRemote(o, d, "url"); else PutStdio(o, d, false);
+        return o;
+    }
+}
+
+/// <summary>
 /// Google Antigravity：2.0 起全局配置位于 ~/.gemini/config/mcp_config.json（远程服务用 url）；
 /// 仅存在旧版 ~/.gemini/antigravity 目录时兼容旧路径与 serverUrl。
 /// 支持通过官方 CLI（<c>agy mcp add --type http</c>）注册本地 MCP Gateway，不可用时回退直接写配置文件。

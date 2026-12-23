@@ -188,17 +188,7 @@ internal sealed class CodexAdapter : TomlAppAdapter
     }
 }
 
-/// <summary>Grok Build（xAI）：~/.grok/config.toml（或 $GROK_HOME）里的 <c>[mcp_servers.&lt;name&gt;]</c> 表，远程请求头为 <c>headers</c>，没有按服务器的自动审批。</summary>
-internal sealed class GrokBuildAdapter(AppEnvironment env)
-    : TomlAppAdapter("grok", "Grok Build", env.GrokHome ?? Path.Combine(env.Home, ".grok"), headersKey: "headers", codexExtras: false)
-{
-    public override bool IsInstalled() =>
-        base.IsInstalled()
-        || McpShare.Mcp.ProcessLauncher.Resolve("grok") is not null
-        || File.Exists(Path.Combine(env.Home, ".grok", "bin", "grok"));
-}
-
-/// <summary>TOML 配置（<c>config.toml</c>）里的 <c>[mcp_servers.&lt;name&gt;]</c> 表：Codex 与 Grok Build。</summary>
+/// <summary>TOML 配置（<c>config.toml</c>）里的 <c>[mcp_servers.&lt;name&gt;]</c> 表：Codex。</summary>
 internal abstract class TomlAppAdapter : IAppAdapter
 {
     private readonly string _dir;
