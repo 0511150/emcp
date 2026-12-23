@@ -11,7 +11,7 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.34";
+    public const string AppVersion = "1.0.35";
 
     internal static bool IsMcpShareProcessCommand(string? processNameOrCmdline)
     {
@@ -478,9 +478,9 @@ internal static class Program
         Console.WriteLine(EmcpLang.T(
             $"  Program binary : {binPath ?? "(not a standalone binary)"}",
             $"  程序文件       ：{binPath ?? "（非独立可执行文件）"}"));
-        Console.WriteLine(purge
-            ? EmcpLang.T($"  User data      : REMOVE {dataDir}", $"  用户数据       ：将一并删除 {dataDir}")
-            : EmcpLang.T($"  User data      : KEEP {dataDir} (use --purge to remove)", $"  用户数据       ：默认保留 {dataDir}（加 --purge 可一并删除）"));
+        Console.WriteLine(EmcpLang.T(
+            $"  User data      : {dataDir}",
+            $"  用户数据       ：{dataDir}"));
         Console.WriteLine(EmcpLang.T(
             "  EasyTier       : Untouched (existing EasyTier services & binaries will NOT be modified)",
             "  EasyTier 服务  ：不受影响（不会停止或删除现有 EasyTier 服务与核心程序）"));
@@ -501,6 +501,16 @@ internal static class Program
             {
                 Console.WriteLine(EmcpLang.T("Uninstall cancelled.", "已取消卸载。"));
                 return 0;
+            }
+            if (!purge && Directory.Exists(dataDir))
+            {
+                Console.Write(EmcpLang.T($"Also remove user data ({dataDir})? [y/N]: ", $"是否同时删除用户数据（{dataDir}）？[y/N]："));
+                var purgeReply = (Console.ReadLine() ?? string.Empty).Trim();
+                if (purgeReply.Equals("y", StringComparison.OrdinalIgnoreCase)
+                    || purgeReply.Equals("yes", StringComparison.OrdinalIgnoreCase))
+                {
+                    purge = true;
+                }
             }
         }
 
