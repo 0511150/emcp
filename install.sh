@@ -171,79 +171,23 @@ else
   mkdir -p "$TMP_DIR"
 fi
 
-# 7. Install EasyTier Core FIRST (only Latest Stable or Latest Beta — no arbitrary version selection)
-ET_CHANNEL="${EMCP_EASYTIER_CHANNEL:-}"
-if [ -z "$ET_CHANNEL" ]; then
-  if [ -r /dev/tty ] && [ -w /dev/tty ]; then
-    echo "Select EasyTier Core channel to install (only Latest Stable or Latest Beta):" > /dev/tty
-    echo "  1) Latest Stable (default)" > /dev/tty
-    echo "  2) Latest Beta (supports UDP FEC)" > /dev/tty
-    printf "Choice [1/2, default 1]: " > /dev/tty
-    IFS= read -r choice < /dev/tty || choice=""
-    case "$choice" in
-      ""|1|stable|STABLE) ET_CHANNEL="stable" ;;
-      2|beta|BETA) ET_CHANNEL="beta" ;;
-      *)
-        echo "Error: invalid choice '$choice'. Only Latest Stable (1) or Latest Beta (2) is supported." >&2
-        exit 1
-        ;;
-    esac
-  else
-    ET_CHANNEL="stable"
-  fi
-else
-  case "$ET_CHANNEL" in
-    stable|STABLE) ET_CHANNEL="stable" ;;
-    beta|BETA) ET_CHANNEL="beta" ;;
-    *)
-      echo "Error: EMCP_EASYTIER_CHANNEL must be 'stable' or 'beta' (got: '$ET_CHANNEL'). Arbitrary version selection is not supported." >&2
-      exit 1
-      ;;
+# 7. Install latest stable EasyTier Core FIRST
+echo "Resolving latest stable EasyTier Core (linux-${ET_ARCH})..."
+ET_URL=""
+ET_JSON="$(fetch_text "https://api.github.com/repos/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
+if [ -n "$ET_JSON" ]; then
+  ET_URL="$(printf '%s\n' "$ET_JSON" | grep -oE "https://github\.com/${EASYTIER_REPO}/releases/download/v[^\" ]+/easytier-linux-${ET_ARCH}-v[^\" ]+\.zip" | head -n 1 || true)"
+fi
+if [ -z "$ET_URL" ] && command -v curl >/dev/null 2>&1; then
+  LATEST_REDIRECT="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
+  LATEST_TAG="${LATEST_REDIRECT##*/}"
+  case "$LATEST_TAG" in
+    v*) ET_URL="https://github.com/${EASYTIER_REPO}/releases/download/${LATEST_TAG}/easytier-linux-${ET_ARCH}-${LATEST_TAG}.zip" ;;
   esac
 fi
 
-echo "Resolving EasyTier Core (${ET_CHANNEL}, linux-${ET_ARCH})..."
-ET_URL=""
-if [ "$ET_CHANNEL" = "stable" ]; then
-  ET_JSON="$(fetch_text "https://api.github.com/repos/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
-  if [ -n "$ET_JSON" ]; then
-    ET_URL="$(printf '%s\n' "$ET_JSON" | grep -oE "https://github\.com/${EASYTIER_REPO}/releases/download/v[^\" ]+/easytier-linux-${ET_ARCH}-v[^\" ]+\.zip" | head -n 1 || true)"
-  fi
-  if [ -z "$ET_URL" ] && command -v curl >/dev/null 2>&1; then
-    LATEST_REDIRECT="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${EASYTIER_REPO}/releases/latest" 2>/dev/null || true)"
-    LATEST_TAG="${LATEST_REDIRECT##*/}"
-    case "$LATEST_TAG" in
-      v*) ET_URL="https://github.com/${EASYTIER_REPO}/releases/download/${LATEST_TAG}/easytier-linux-${ET_ARCH}-${LATEST_TAG}.zip" ;;
-    esac
-  fi
-else
-  ET_JSON="$(fetch_text "https://api.github.com/repos/${EASYTIER_REPO}/releases?per_page=20" 2>/dev/null || true)"
-  if [ -n "$ET_JSON" ]; then
-    ET_URL="$(printf '%s\n' "$ET_JSON" | awk -v arch="$ET_ARCH" -v repo="$EASYTIER_REPO" '
-      /"tag_name"[[:space:]]*:/ {
-        tag=$0
-        sub(/^.*"tag_name"[[:space:]]*:[[:space:]]*"/, "", tag)
-        sub(/".*$/, "", tag)
-        pre=0
-      }
-      /"prerelease"[[:space:]]*:[[:space:]]*true/ { pre=1 }
-      /"browser_download_url"[[:space:]]*:/ {
-        if (pre == 1 && tag ~ /^v[0-9]/) {
-          url=$0
-          sub(/^.*"browser_download_url"[[:space:]]*:[[:space:]]*"/, "", url)
-          sub(/".*$/, "", url)
-          if (index(url, "easytier-linux-" arch "-") > 0 && url ~ /\.zip$/) {
-            print url
-            exit
-          }
-        }
-      }
-    ' || true)"
-  fi
-fi
-
 if [ -z "$ET_URL" ]; then
-  echo "Error: failed to resolve EasyTier Core (${ET_CHANNEL}) download URL for linux-${ET_ARCH}." >&2
+  echo "Error: failed to resolve latest stable EasyTier Core download URL for linux-${ET_ARCH}." >&2
   echo "Check network connectivity and ensure CA certificates (ca-certificates) are installed." >&2
   exit 1
 fi

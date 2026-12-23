@@ -335,11 +335,12 @@ public sealed class EmcpTests
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Config Name:", connectFrame);
         Assert.DoesNotContain("Config Name (optional):", connectFrame);
-        Assert.Contains("Hostname (optional):", connectFrame);
+        Assert.Contains("Hostname (name seen by other devices):", connectFrame);
         Assert.Contains("Peer Protocol:", connectFrame);
         Assert.Contains("[ < TCP >", connectFrame);
         Assert.Contains("Peer Address (blank = listen 0.0.0.0):", connectFrame);
-        Assert.Contains("[ e.g. public.easytier.top", connectFrame);
+        Assert.Contains("Intranet IPv4:", connectFrame);
+        Assert.DoesNotContain("e.g. public.easytier.top", connectFrame);
         Assert.DoesNotContain(":11010", connectFrame);
         Assert.Contains("TCP Proxy Protocol:", connectFrame);
         Assert.Contains("[ < Default (Native) >", connectFrame);
@@ -481,9 +482,8 @@ public sealed class EmcpTests
         Assert.True(etInstallIdx > 0, "Expected install.sh to install easytier-core");
         Assert.True(verifyIdx > etInstallIdx, "Expected EasyTier Core to be installed before emcp");
         Assert.True(moveIdx > verifyIdx, "Expected atomic mv to happen only after --version succeeds");
-        Assert.Contains("EMCP_EASYTIER_CHANNEL", content);
-        Assert.Contains("Latest Stable", content);
-        Assert.Contains("Latest Beta", content);
+        Assert.Contains("releases/latest", content);
+        Assert.DoesNotContain("Latest Beta", content);
         Assert.Contains("cap_net_admin,cap_net_raw+ep", content);
     }
 

@@ -511,17 +511,17 @@ public sealed class EmcpTui
             : T("Connect EasyTier Network", "连接 EasyTier 组网");
         _formFields =
         [
-            new(T("Config Name", "配置名称"), existing?.ConfigName ?? "", T("e.g. Home Lab", "例如 家庭内网")),
-            new(T("Network Name", "网络名称"), existing?.Name ?? "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
-            new(T("Network Secret", "网络密钥"), existing?.Secret ?? "", T("shared secret", "共享密钥")),
-            new(T("Hostname (optional)", "节点名（可选）"), existing?.Hostname ?? "", Environment.MachineName),
+            new(T("Config Name", "配置名称"), existing?.ConfigName ?? "", ""),
+            new(T("Network Name", "网络名称"), existing?.Name ?? "", ""),
+            new(T("Network Secret", "网络密钥"), existing?.Secret ?? "", ""),
+            new(T("Hostname (name seen by other devices)", "节点名（其他设备看到的名称）"), existing?.Hostname ?? "", ""),
             new(
                 T("Peer Protocol", "Peer 协议"),
                 string.IsNullOrWhiteSpace(existing?.PeerProtocol) ? PeerAddresses.Tcp : existing.PeerProtocol,
                 "",
                 PeerAddresses.Choices.Select(c => (c.Scheme, c.Label)).ToList()),
-            new(T("Peer Address (blank = listen 0.0.0.0)", "Peer 地址（留空按 0.0.0.0 自动开放监听端口）"), existing?.PeerUrl ?? "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
-            new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), existing?.StaticIpv4 ?? "", T("leave blank for DHCP", "留空自动分配")),
+            new(T("Peer Address (blank = listen 0.0.0.0)", "Peer 地址（留空按 0.0.0.0 自动开放监听端口）"), existing?.PeerUrl ?? "", ""),
+            new(T("Intranet IPv4", "内网 IPv4"), existing?.StaticIpv4 ?? "", ""),
             new(
                 T("TCP Proxy Protocol", "代理协议"),
                 EmcpNetworkConfig.NormalizeProxyProtocol(existing?.ProxyProtocol),
@@ -866,13 +866,19 @@ public sealed class EmcpTui
         }
         else if (_modal == ModalKind.ConnectNetwork)
         {
+            var hostname = _formFields[3].Value.Trim();
+            if (string.IsNullOrEmpty(hostname))
+            {
+                SetStatus(T("Hostname is required", "节点名不能为空"), isError: true);
+                return;
+            }
             var cfg = new EmcpNetworkConfig
             {
                 Id = _editingNetworkId ?? string.Empty,
                 ConfigName = _formFields[0].Value.Trim(),
                 Name = _formFields[1].Value.Trim(),
                 Secret = _formFields[2].Value.Trim(),
-                Hostname = _formFields[3].Value.Trim(),
+                Hostname = hostname,
                 PeerProtocol = _formFields[4].Value.Trim(),
                 PeerUrl = _formFields[5].Value.Trim(),
                 StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[6].Value) ? null : _formFields[6].Value.Trim(),
