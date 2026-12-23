@@ -115,7 +115,7 @@ public sealed class EmcpTests
         Assert.NotEqual(engine.ClaudeGateway.Port, engine.CodexGateway.Port);
 
         var results = await engine.TestHotReloadGatewaysAsync();
-        Assert.Equal(5, results.Count);
+        Assert.Equal(4, results.Count);
         var started = results.Where(r => r.AppId is "claude" or "codex").ToList();
         Assert.All(started, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
 
@@ -892,29 +892,29 @@ public sealed class EmcpTests
         Assert.False(summaries["antigravity"].HasHotReloadGateway);
         Assert.False(summaries["opencode"].HasHotReloadGateway);
         Assert.False(summaries["minimax"].HasHotReloadGateway);
+        Assert.False(summaries["deepseek"].HasHotReloadGateway);
 
         // Non-native CLIs MUST have a hot-reload gateway
         Assert.True(summaries["claude"].HasHotReloadGateway);
         Assert.True(summaries["codex"].HasHotReloadGateway);
         Assert.True(summaries["kimi"].HasHotReloadGateway);
         Assert.True(summaries["grok"].HasHotReloadGateway);
-        Assert.True(summaries["deepseek"].HasHotReloadGateway);
 
         // Starting gateways allocates strictly in 65002..65535 with no collisions
         Assert.True(engine.EnsureGatewayStarted("kimi"));
         Assert.True(engine.EnsureGatewayStarted("grok"));
-        Assert.True(engine.EnsureGatewayStarted("deepseek"));
+        Assert.False(engine.EnsureGatewayStarted("deepseek"));
         Assert.False(engine.EnsureGatewayStarted("opencode"));
         Assert.False(engine.EnsureGatewayStarted("minimax"));
 
-        var gws = engine.GetGatewayInfos().Where(g => g.AppId is "kimi" or "grok" or "deepseek").ToList();
-        Assert.Equal(3, gws.Count);
+        var gws = engine.GetGatewayInfos().Where(g => g.AppId is "kimi" or "grok").ToList();
+        Assert.Equal(2, gws.Count);
         Assert.All(gws, g =>
         {
             Assert.True(g.Listening);
             Assert.True(g.SupportsCompatTools);
             Assert.InRange(g.Port, 65002, 65535);
         });
-        Assert.Equal(3, gws.Select(g => g.Port).Distinct().Count());
+        Assert.Equal(2, gws.Select(g => g.Port).Distinct().Count());
     }
 }

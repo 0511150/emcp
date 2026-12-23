@@ -138,7 +138,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
     private readonly AntigravityMcpGateway _kimiGateway = new("kimi", compatTools: true);
     private readonly AntigravityMcpGateway _grokGateway = new("grok", compatTools: true);
-    private readonly AntigravityMcpGateway _deepseekGateway = new("deepseek", compatTools: true);
     private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
 
     private IEnumerable<(string AppId, AntigravityMcpGateway Gateway)> ActiveGateways =>
@@ -146,11 +145,10 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         ("claude", _claudeGateway),
         ("codex", _codexGateway),
         ("kimi", _kimiGateway),
-        ("grok", _grokGateway),
-        ("deepseek", _deepseekGateway)
+        ("grok", _grokGateway)
     ];
 
-    private static readonly string[] NativeHotReloadAppIds = ["antigravity", "opencode", "minimax"];
+    private static readonly string[] NativeHotReloadAppIds = ["antigravity", "opencode", "minimax", "deepseek"];
 
     private readonly Dictionary<string, (IReadOnlyList<AppMcpEntry> Entries, string? Error, bool Installed)> _apps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RemotePeerState> _remotes = new(StringComparer.Ordinal);
@@ -504,7 +502,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         "codex" => _codexGateway,
         "kimi" => _kimiGateway,
         "grok" => _grokGateway,
-        "deepseek" => _deepseekGateway,
         _ => null
     };
 
@@ -650,8 +647,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             ("claude", "Claude Code CLI", _claudeGateway),
             ("codex", "Codex CLI", _codexGateway),
             ("kimi", "Kimi Code CLI", _kimiGateway),
-            ("grok", "Grok Build CLI", _grokGateway),
-            ("deepseek", "DeepSeek Harness", _deepseekGateway)
+            ("grok", "Grok Build CLI", _grokGateway)
         };
 
         foreach (var (id, name, gw) in specs)
@@ -1766,7 +1762,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         AddGatewayInfo(list, "codex", "Codex CLI / App", "compat meta-tools + list_changed + control socket + config.toml", _codexGateway, codexSock);
         AddGatewayInfo(list, "kimi", "Kimi Code CLI", "compat meta-tools + ~/.kimi-code/mcp.json", _kimiGateway, false);
         AddGatewayInfo(list, "grok", "Grok Build CLI", "compat meta-tools + ~/.grok/config.toml", _grokGateway, false);
-        AddGatewayInfo(list, "deepseek", "DeepSeek Harness", "compat meta-tools + ~/.dsh/cordis.patch.yml", _deepseekGateway, false);
         return list;
     }
 
@@ -1822,7 +1817,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         await _codexGateway.DisposeAsync().ConfigureAwait(false);
         await _kimiGateway.DisposeAsync().ConfigureAwait(false);
         await _grokGateway.DisposeAsync().ConfigureAwait(false);
-        await _deepseekGateway.DisposeAsync().ConfigureAwait(false);
         await _antigravityGateway.DisposeAsync().ConfigureAwait(false);
         await _gateway.DisposeAsync().ConfigureAwait(false);
         await _network.DisposeAsync().ConfigureAwait(false);
