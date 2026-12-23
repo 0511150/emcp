@@ -278,6 +278,7 @@ public sealed class EmcpTests
         Assert.Equal(1, sysText.Split("Run Hot-Reload Self-Test", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("⚡", sysText);
         Assert.DoesNotContain("Hot-Reload Status", sysText);
+        Assert.DoesNotContain("Register Hot-Reload Gateways", sysText);
         Assert.Contains("Hostname:", sysText);
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
@@ -377,7 +378,7 @@ public sealed class EmcpTests
         Assert.DoesNotContain("Install Update", restartFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         Assert.True(tui.RestartRequested);
-        for (int s = 0; s < 7; s++)
+        for (int s = 0; s < 6; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var uninstallModal = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());

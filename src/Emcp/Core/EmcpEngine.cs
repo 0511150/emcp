@@ -293,10 +293,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         await SyncGatewayAsync().ConfigureAwait(false);
         _network.RegisterDiscovery(_network.GatewayPort, DiscoveryMeta());
 
-        if (_settings.AutoRegisterGateways)
-        {
-            _ = Task.Run(EnsureInstalledGatewaysRegisteredAsync, _cts.Token);
-        }
+        // 始终自动为已安装的 AI 工具注册热加载（与桌面端 MCP 插件一致，不可关闭）
+        _ = Task.Run(EnsureInstalledGatewaysRegisteredAsync, _cts.Token);
 
         // 自动连接所有已保存且未被用户手动关闭的 EasyTier 网络
         foreach (var net in _settings.SavedNetworks.Where(n => !n.ManuallyStopped).ToList())
@@ -1241,11 +1239,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     public bool ShellAdmin
     {
         get { lock (_lock) return _settings.Core.ShellAdmin; }
-    }
-
-    public bool AutoRegisterGateways
-    {
-        get { lock (_lock) return _settings.AutoRegisterGateways; }
     }
 
     public (int Start, int End) PortRange

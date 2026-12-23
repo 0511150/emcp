@@ -328,11 +328,6 @@ public sealed class EmcpTui
                     var (ok, msg) = await _engine.ApplyAvailableUpdateAsync(ct).ConfigureAwait(false);
                     SetStatus(msg, !ok);
                     break;
-                case "register_gw":
-                    SetStatus(T("Registering hot-reload gateways...", "正在注册热加载网关..."));
-                    int n = await _engine.EnsureInstalledGatewaysRegisteredAsync().ConfigureAwait(false);
-                    SetStatus(T($"Registered hot-reload for {n} tool(s)", $"已为 {n} 个 AI 工具注册热加载"));
-                    break;
                 case "test_gw":
                     SetStatus(T("Testing hot-reload gateways...", "正在自检热加载网关..."));
                     _lastGatewayTests = await _engine.TestHotReloadGatewaysAsync(ct).ConfigureAwait(false);
@@ -404,7 +399,6 @@ public sealed class EmcpTui
         return
         [
             updateOrRestart,
-            new("register_gw", T("+ Register Hot-Reload Gateways", "+ 为已安装 AI 工具注册热加载")),
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
