@@ -25,6 +25,7 @@ public sealed class EmcpNetworkConfig
     public string Id { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Secret { get; set; } = string.Empty;
+    public string PeerProtocol { get; set; } = PeerAddresses.Tcp;
     public string PeerUrl { get; set; } = string.Empty;
     /// <summary>留空时使用 EasyTier DHCP（-d）。</summary>
     public string? StaticIpv4 { get; set; }
@@ -223,11 +224,12 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
 
     // ---------------- 独立启动 / 停止 easytier-core ----------------
 
-    public static IReadOnlyList<string> ExpandPeerUrls(string? rawPeerUrl)
+    public static IReadOnlyList<string> ExpandPeerUrls(string? rawPeerUrl, string? defaultScheme = null)
     {
         if (string.IsNullOrWhiteSpace(rawPeerUrl)) return [];
+        var scheme = string.IsNullOrWhiteSpace(defaultScheme) ? PeerAddresses.Tcp : defaultScheme.Trim().ToLowerInvariant();
         var entries = rawPeerUrl.Split([',', '，', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        return PeerAddresses.Expand(PeerAddresses.Tcp, entries);
+        return PeerAddresses.Expand(scheme, entries);
     }
 
     public static List<string> BuildEasyTierArgs(EmcpNetworkConfig config, bool includeFec = true)
@@ -237,7 +239,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             "--network-name", config.Name,
             "--network-secret", config.Secret
         };
-        foreach (var peer in ExpandPeerUrls(config.PeerUrl))
+        foreach (var peer in ExpandPeerUrls(config.PeerUrl, config.PeerProtocol))
         {
             args.Add("-p");
             args.Add(peer);

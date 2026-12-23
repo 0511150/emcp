@@ -1,3 +1,4 @@
+using EasyTierExt.HostCore.Configuration;
 using Emcp.Core;
 using Emcp.Net;
 using McpShare.Model;
@@ -448,7 +449,12 @@ public sealed class EmcpTui
         [
             new(T("Network Name", "网络名称"), "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
             new(T("Network Secret", "网络密钥"), "", T("shared secret", "共享密钥")),
-            new(T("Peer Node URL", "Peer 节点地址"), "", T("e.g. tcp://public.easytier.top:11010", "例如 tcp://public.easytier.top:11010")),
+            new(
+                T("Peer Protocol", "Peer 协议"),
+                PeerAddresses.Tcp,
+                "",
+                PeerAddresses.Choices.Select(c => (c.Scheme, c.Label)).ToList()),
+            new(T("Peer Address", "Peer 地址"), "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
             new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), "", T("leave blank for DHCP", "留空自动分配")),
             new(
                 T("TCP Proxy Protocol", "代理协议"),
@@ -774,10 +780,11 @@ public sealed class EmcpTui
             {
                 Name = _formFields[0].Value.Trim(),
                 Secret = _formFields[1].Value.Trim(),
-                PeerUrl = _formFields[2].Value.Trim(),
-                StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[3].Value) ? null : _formFields[3].Value.Trim(),
-                ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[4].Value),
-                Fec = string.Equals(_formFields[5].Value, "on", StringComparison.OrdinalIgnoreCase),
+                PeerProtocol = _formFields[2].Value.Trim(),
+                PeerUrl = _formFields[3].Value.Trim(),
+                StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[4].Value) ? null : _formFields[4].Value.Trim(),
+                ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[5].Value),
+                Fec = string.Equals(_formFields[6].Value, "on", StringComparison.OrdinalIgnoreCase),
                 Trusted = true
             };
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);

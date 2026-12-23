@@ -301,33 +301,40 @@ public sealed class EmcpTests
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
-        // Open Connect EasyTier Network modal and verify Peer Node URL is EMPTY by default (placeholder only), plus Proxy Protocol & FEC
+        // Open Connect EasyTier Network modal and verify Peer Protocol selector + portless Peer Address placeholder + Proxy Protocol & FEC
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Peer Node URL:", connectFrame);
-        Assert.Contains("[ e.g. tcp://public.easytier.top:11010", connectFrame);
+        Assert.Contains("Peer Protocol:", connectFrame);
+        Assert.Contains("[ < TCP >", connectFrame);
+        Assert.Contains("Peer Address:", connectFrame);
+        Assert.Contains("[ e.g. public.easytier.top", connectFrame);
+        Assert.DoesNotContain(":11010", connectFrame);
         Assert.Contains("TCP Proxy Protocol:", connectFrame);
         Assert.Contains("[ < Default (Native) >", connectFrame);
         Assert.Contains("FEC (UDP Error Correction):", connectFrame);
         Assert.Contains("[ < Off >", connectFrame);
 
-        // Move down to Peer Node URL (index 2), type "tcp://1.2.3.4", move cursor left & edit mid-string
+        // Toggle Peer Protocol (index 2) to UDP -> QUIC -> WS -> WSS -> FakeTCP, then edit Peer Address (index 3) with left/right cursor
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Secret
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Node URL
-        foreach (var ch in "tcp://1.2.4")
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Protocol
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // UDP
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // QUIC
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // WS
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // WSS
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Address
+        foreach (var ch in "1.2.4")
             await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
-        // Move cursor left twice (before ".4"), insert ".3", verify caret renders mid-string, then move to End and append ":11010"
+        // Move cursor left twice (before ".4"), insert ".3", verify caret renders mid-string, then move to End
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('.', ConsoleKey.OemPeriod, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('3', ConsoleKey.D3, false, false, false));
         var midCursorFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("[ tcp://1.2.3▏.4", midCursorFrame);
+        Assert.Contains("[ < WSS >", midCursorFrame);
+        Assert.Contains("[ 1.2.3▏.4", midCursorFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.End, false, false, false));
-        foreach (var ch in ":11010")
-            await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
 
-        // Navigate down to TCP Proxy Protocol (index 4) and toggle to KCP -> QUIC, then down to FEC (index 5) and toggle On
+        // Navigate down to TCP Proxy Protocol (index 5) and toggle to KCP -> QUIC, then down to FEC (index 6) and toggle On
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Static IPv4
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // TCP Proxy Protocol
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // KCP
@@ -337,9 +344,7 @@ public sealed class EmcpTests
         var toggledFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("[ < QUIC >", toggledFrame);
         Assert.Contains("[ < On (EasyTier 2.7.1+) >", toggledFrame);
-        // Peer Node URL must contain only the typed URL (not prefixed with public.easytier.top)
-        Assert.Contains("[ tcp://1.2.3.4:11010", toggledFrame);
-        Assert.DoesNotContain("public.easytier.top:11010tcp://", toggledFrame);
+        Assert.Contains("[ 1.2.3.4", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
         // System tab must render Uninstall emcp... in red (BoldRed ANSI), omit "(Enter to switch)", and turn update into Restart after update
@@ -603,12 +608,13 @@ public sealed class EmcpTests
         Assert.Equal(["wss://relay.example.com:8443"],
             Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("wss://relay.example.com:8443"));
 
-        // BuildEasyTierArgs passes both -p entries for portless ws://
+        // BuildEasyTierArgs uses PeerProtocol when PeerUrl has no scheme (e.g. PeerProtocol=ws + PeerUrl="relay.example.com")
         var args = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
-            PeerUrl = "ws://relay.example.com"
+            PeerProtocol = "ws",
+            PeerUrl = "relay.example.com"
         });
         Assert.Contains("ws://relay.example.com:11011", args);
         Assert.Contains("ws://relay.example.com:443", args);
