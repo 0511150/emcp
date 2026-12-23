@@ -58,7 +58,6 @@ public sealed class EmcpTui
         McpActions,
         AddMcp,
         ConnectNetwork,
-        EditHostname,
         ConfirmUninstall,
         Inspect
     }
@@ -323,9 +322,6 @@ public sealed class EmcpTui
                     var mode = _engine.CycleCliDisplayMode();
                     SetStatus(T($"Show CLI tools in MCP list: {FormatCliMode(mode)}", $"命令行工具显示：{FormatCliMode(mode)}"));
                     break;
-                case "hostname":
-                    OpenEditHostnameModal();
-                    break;
                 case "lang":
                     _engine.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
                     SetStatus(T("Switched language to English", "已切换为简体中文"));
@@ -375,7 +371,6 @@ public sealed class EmcpTui
         [
             updateOrRestart,
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
-            new("hostname", T($"Hostname: {_engine.DeviceName}", $"节点名：{_engine.DeviceName}")),
             new("lang", T("Language: English", "界面语言：简体中文")),
             new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
         ];
@@ -452,10 +447,10 @@ public sealed class EmcpTui
             : T("Connect EasyTier Network", "连接 EasyTier 组网");
         _formFields =
         [
-            new(T("Config Name (optional)", "配置名称（可选）"), existing?.ConfigName ?? "", T("e.g. Home Lab", "例如 家庭内网")),
+            new(T("Config Name", "配置名称"), existing?.ConfigName ?? "", T("e.g. Home Lab", "例如 家庭内网")),
             new(T("Network Name", "网络名称"), existing?.Name ?? "", T("e.g. my-mcp-net", "例如 my-mcp-net")),
             new(T("Network Secret", "网络密钥"), existing?.Secret ?? "", T("shared secret", "共享密钥")),
-            new(T("Hostname (optional)", "节点名（可选）"), existing?.Hostname ?? "", _engine.DeviceName),
+            new(T("Hostname (optional)", "节点名（可选）"), existing?.Hostname ?? "", Environment.MachineName),
             new(
                 T("Peer Protocol", "Peer 协议"),
                 string.IsNullOrWhiteSpace(existing?.PeerProtocol) ? PeerAddresses.Tcp : existing.PeerProtocol,
@@ -512,25 +507,6 @@ public sealed class EmcpTui
             if (sel?.Local is { Auto: false } loc) OpenAddMcpModal(loc);
             return;
         }
-
-        if (_tab == TuiTab.System)
-        {
-            var actions = BuildSystemActions();
-            if (_selectedIndex >= 0 && _selectedIndex < actions.Count && actions[_selectedIndex].Id == "hostname")
-                OpenEditHostnameModal();
-        }
-    }
-
-    private void OpenEditHostnameModal()
-    {
-        _modalTitle = T("Edit Hostname", "编辑节点名");
-        _formFields =
-        [
-            new(T("Hostname", "节点名"), _engine.DeviceName, Environment.MachineName)
-        ];
-        _formFieldIndex = 0;
-        _formCursor = _formFields[0].Value.Length;
-        _modal = ModalKind.EditHostname;
     }
 
     private void OpenUninstallModal()
@@ -716,7 +692,6 @@ public sealed class EmcpTui
 
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
-            case ModalKind.EditHostname:
                 await HandleFormModalKeyAsync(key, ct).ConfigureAwait(false);
                 return;
         }
@@ -852,12 +827,6 @@ public sealed class EmcpTui
             var (ok, msg) = await _engine.SaveAndStartNetworkAsync(cfg, ct).ConfigureAwait(false);
             SetStatus(msg, !ok);
             if (ok) { _editingNetworkId = null; _modal = ModalKind.None; }
-        }
-        else if (_modal == ModalKind.EditHostname)
-        {
-            _engine.SetHostname(_formFields[0].Value);
-            SetStatus(T($"Hostname updated: {_engine.DeviceName}", $"节点名已更新：{_engine.DeviceName}"));
-            _modal = ModalKind.None;
         }
     }
 
@@ -1230,7 +1199,7 @@ public sealed class EmcpTui
     private void DrawModal(ScreenBuffer buf)
     {
         int mw = Math.Min(buf.Width - 4, 72);
-        int desiredH = _modal is ModalKind.AddMcp or ModalKind.ConnectNetwork or ModalKind.EditHostname
+        int desiredH = _modal is ModalKind.AddMcp or ModalKind.ConnectNetwork
             ? Math.Max(8, _formFields.Count * 2 + 5)
             : 18;
         int mh = Math.Min(buf.Height - 2, desiredH);
@@ -1282,7 +1251,6 @@ public sealed class EmcpTui
 
             case ModalKind.AddMcp:
             case ModalKind.ConnectNetwork:
-            case ModalKind.EditHostname:
                 bool hasOptions = _formFields.Any(f => f.Options is { Count: > 0 });
                 var hint = hasOptions
                     ? T("↑↓ Next   ←→/Space Toggle   Enter Submit   Esc Cancel", "↑↓ 切换字段   ←→/Space 切换选项   Enter 提交   Esc 取消")

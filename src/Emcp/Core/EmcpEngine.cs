@@ -190,24 +190,16 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     {
         get
         {
+            var running = _network.GetManagedNetworks()
+                .FirstOrDefault(m => m.Running && !string.IsNullOrWhiteSpace(m.Config.Hostname));
+            if (running.Config is not null) return running.Config.Hostname.Trim();
             lock (_lock)
             {
-                return string.IsNullOrWhiteSpace(_settings.CustomHostname)
-                    ? Environment.MachineName
-                    : _settings.CustomHostname.Trim();
+                var saved = _settings.SavedNetworks.FirstOrDefault(n => !string.IsNullOrWhiteSpace(n.Hostname));
+                if (saved is not null) return saved.Hostname.Trim();
             }
+            return Environment.MachineName;
         }
-    }
-
-    public void SetHostname(string? hostname)
-    {
-        var clean = string.IsNullOrWhiteSpace(hostname) ? null : hostname.Trim();
-        lock (_lock)
-        {
-            _settings.CustomHostname = clean;
-        }
-        SaveSettings();
-        Log("CFG", $"Hostname set to {DeviceName}");
     }
 
     public void SetLanguage(string lang)
@@ -1254,11 +1246,12 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     public async Task<(bool Ok, string Message)> SaveAndStartNetworkAsync(EmcpNetworkConfig config, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(config.Name)) return (false, "Network name is required");
+        if (string.IsNullOrWhiteSpace(config.ConfigName))
+            return (false, EmcpLang.T("Config name is required", "配置名称不能为空"));
+        if (string.IsNullOrWhiteSpace(config.Name))
+            return (false, EmcpLang.T("Network name is required", "网络名称不能为空"));
         if (string.IsNullOrWhiteSpace(config.Id))
-            config.Id = ServiceIds.FromName(string.IsNullOrWhiteSpace(config.ConfigName) ? config.Name : config.ConfigName);
-        if (string.IsNullOrWhiteSpace(config.Hostname))
-            config.Hostname = DeviceName;
+            config.Id = ServiceIds.FromName(config.ConfigName);
         config.ManuallyStopped = false;
         config.AutoStart = true;
         lock (_lock)

@@ -280,7 +280,7 @@ public sealed class EmcpTests
         Assert.DoesNotContain("Register Hot-Reload Gateways", sysText);
         Assert.DoesNotContain("Run Hot-Reload Self-Test", sysText);
         Assert.DoesNotContain("Admin Shell:", sysText);
-        Assert.Contains("Hostname:", sysText);
+        Assert.DoesNotContain("Hostname:", sysText);
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
 
@@ -316,10 +316,11 @@ public sealed class EmcpTests
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
-        // Open Connect EasyTier Network modal and verify Config Name + Hostname + Peer Protocol + Peer Address + Proxy Protocol & FEC
+        // Open Connect EasyTier Network modal and verify required Config Name + Hostname + Peer Protocol + Peer Address + Proxy Protocol & FEC
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
-        Assert.Contains("Config Name (optional):", connectFrame);
+        Assert.Contains("Config Name:", connectFrame);
+        Assert.DoesNotContain("Config Name (optional):", connectFrame);
         Assert.Contains("Hostname (optional):", connectFrame);
         Assert.Contains("Peer Protocol:", connectFrame);
         Assert.Contains("[ < TCP >", connectFrame);
@@ -380,7 +381,7 @@ public sealed class EmcpTests
         Assert.DoesNotContain("Install Update", restartFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         Assert.True(tui.RestartRequested);
-        for (int s = 0; s < 4; s++)
+        for (int s = 0; s < 3; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var uninstallModal = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
@@ -677,14 +678,16 @@ public sealed class EmcpTests
         var dataDir = Path.Combine(tmp.Path, "data");
         var env = MakeTempEnv(tmp.Path);
 
-        // Save a network with ConfigName + Hostname + Language preference, verify persistence across restart
+        // Save a network with required ConfigName + Hostname + Language preference, verify persistence across restart
         EmcpLang.SetLanguage(null);
         await using (var engine1 = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false))
         {
-            engine1.SetHostname("MacBookKiller");
             engine1.SetLanguage("zh");
-            Assert.Equal("MacBookKiller", engine1.DeviceName);
             Assert.True(EmcpLang.IsZh);
+
+            // Missing ConfigName must be rejected
+            var (badOk, _) = await engine1.SaveAndStartNetworkAsync(new Emcp.Net.EmcpNetworkConfig { Name = "Private", Secret = "sec" });
+            Assert.False(badOk);
 
             var cfg = new Emcp.Net.EmcpNetworkConfig
             {
@@ -701,6 +704,7 @@ public sealed class EmcpTests
 
             await engine1.SaveAndStartNetworkAsync(cfg);
             Assert.Single(engine1.SavedNetworks);
+            Assert.Equal("MacBookKiller", engine1.DeviceName);
             Assert.False(engine1.SavedNetworks[0].ManuallyStopped);
         }
 
