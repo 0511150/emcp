@@ -317,7 +317,8 @@ public sealed class EmcpTests
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
-        // Open Connect EasyTier Network modal and verify required Config Name + Hostname + Peer Protocol + Peer Address + Proxy Protocol & FEC
+        // RightArrow focuses Network pane (top-right); open Connect EasyTier Network modal
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var connectFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Config Name:", connectFrame);
@@ -367,9 +368,9 @@ public sealed class EmcpTests
         Assert.Contains("[ 1.2.3.4", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // RightArrow focuses System pane inside Settings; verify Uninstall emcp... in red & Restart after update
+        // LeftArrow focuses System pane (top-left) inside Settings; verify Uninstall emcp... in red & Restart after update
         tui.CurrentTab = TuiTab.Settings;
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
         var sysBuf = tui.RenderFrame(108, 28);
         var sysWithUninstall = string.Join("\n", sysBuf.ToPlainLines());
         Assert.Contains("Uninstall emcp...", sysWithUninstall);
@@ -724,7 +725,8 @@ public sealed class EmcpTests
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Connect Home Lab (lan.05s.us)", netFrame);
 
-        // Selecting the saved network and pressing 'e' opens Edit EasyTier Network modal prefilled with its config
+        // RightArrow focuses Network pane (top-right), then DownArrow selects saved network and 'e' opens Edit modal
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('e', ConsoleKey.E, false, false, false));
         var editNetFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
@@ -800,9 +802,10 @@ public sealed class EmcpTests
         EmcpLang.SetLanguage("en");
         var tui = new EmcpTui(engine) { CurrentTab = TuiTab.Settings };
         var lines = tui.RenderFrame(100, 36).ToPlainLines(); // bodyY=2, bodyH=32 => topH=8 => Activity Log header at row 10
-        Assert.Contains("Network", lines[2]);
+        int sysIdx = lines[2].IndexOf("System", StringComparison.Ordinal);
+        int netIdx = lines[2].IndexOf("Network", StringComparison.Ordinal);
+        Assert.True(sysIdx >= 0 && netIdx > sysIdx, $"Expected System on left and Network on right, got: {lines[2]}");
         Assert.DoesNotContain("peers", lines[2]);
-        Assert.Contains("System", lines[2]);
         Assert.Contains("Activity Log", lines[10]);
         EmcpLang.SetLanguage(null);
     }

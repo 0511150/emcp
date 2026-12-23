@@ -142,6 +142,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private List<ServicePeerInfo> _servicePeers = [];
     private UpdateInfo? _availableUpdate;
     private string? _installedUpdateVersion;
+    private int _checkingUpdate;
     private Task? _tickTask;
     private int _rev;
     private int _disposed;
@@ -231,14 +232,24 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     public async Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
     {
-        var info = await AutoUpdater.CheckForUpdateAsync(ct).ConfigureAwait(false);
-        if (info is not null && !string.Equals(info.LatestVersion, _installedUpdateVersion, StringComparison.OrdinalIgnoreCase))
+        if (Interlocked.CompareExchange(ref _checkingUpdate, 1, 0) != 0)
+            return _availableUpdate;
+        try
         {
-            _availableUpdate = info;
-            Log("INFO", $"New version available: v{info.LatestVersion}");
-            NotifyChanged();
+            var info = await AutoUpdater.CheckForUpdateAsync(ct).ConfigureAwait(false);
+            if (info is not null && !string.Equals(info.LatestVersion, _installedUpdateVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                bool isNewNotice = !string.Equals(_availableUpdate?.LatestVersion, info.LatestVersion, StringComparison.OrdinalIgnoreCase);
+                _availableUpdate = info;
+                if (isNewNotice) Log("INFO", $"New version available: v{info.LatestVersion}");
+                NotifyChanged();
+            }
+            return info;
         }
-        return info;
+        finally
+        {
+            Interlocked.Exchange(ref _checkingUpdate, 0);
+        }
     }
 
     public async Task<(bool Ok, string Message)> ApplyAvailableUpdateAsync(CancellationToken ct = default)

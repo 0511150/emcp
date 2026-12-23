@@ -219,10 +219,19 @@ public sealed class EmcpTui
     private void SwitchTab(TuiTab next)
     {
         _tab = next;
-        _settingsPane = 0;
+        _settingsPane = 0; // 0 = System (Left), 1 = Network (Right)
         _selectedIndex = 0;
         _scrollOffset = 0;
         if (next == TuiTab.Mcps) EnsureSelectableMcpRow();
+        else if (next == TuiTab.Settings)
+        {
+            // 每次切换到组网与系统页时自动后台检查一次更新
+            _ = Task.Run(async () =>
+            {
+                try { await _engine.CheckForUpdateAsync().ConfigureAwait(false); }
+                catch { }
+            });
+        }
     }
 
     private void MoveSelection(int delta)
@@ -247,8 +256,8 @@ public sealed class EmcpTui
         }
 
         int count = _settingsPane == 0
-            ? BuildNetworkActions().Count
-            : BuildSystemActions().Count;
+            ? BuildSystemActions().Count
+            : BuildNetworkActions().Count;
         if (count <= 0) { _selectedIndex = 0; return; }
         _selectedIndex = Math.Clamp(_selectedIndex + delta, 0, count - 1);
     }
@@ -281,7 +290,7 @@ public sealed class EmcpTui
             return;
         }
 
-        if (_tab == TuiTab.Settings && _settingsPane == 0)
+        if (_tab == TuiTab.Settings && _settingsPane == 1)
         {
             var actions = BuildNetworkActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -302,7 +311,7 @@ public sealed class EmcpTui
             return;
         }
 
-        if (_tab == TuiTab.Settings && _settingsPane == 1)
+        if (_tab == TuiTab.Settings && _settingsPane == 0)
         {
             var actions = BuildSystemActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -523,7 +532,7 @@ public sealed class EmcpTui
 
     private void HandleEditHotkey()
     {
-        if (_tab == TuiTab.Settings && _settingsPane == 0)
+        if (_tab == TuiTab.Settings && _settingsPane == 1)
         {
             var actions = BuildNetworkActions();
             if (_selectedIndex < 0 || _selectedIndex >= actions.Count) return;
@@ -1136,34 +1145,18 @@ public sealed class EmcpTui
         int leftW = Math.Max(36, buf.Width / 2);
         int rightW = buf.Width - leftW;
 
-        bool netFocused = _settingsPane == 0;
-        bool sysFocused = _settingsPane == 1;
+        bool sysFocused = _settingsPane == 0;
+        bool netFocused = _settingsPane == 1;
 
-        // Top-Left: Network
-        var netActions = BuildNetworkActions();
-        buf.DrawBox(0, y, leftW, topH, netFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default,
-            T("Network", "组网"));
-        int nrow = y + 1;
-        int lw = leftW - 4;
-        for (int i = 0; i < netActions.Count && nrow < y + topH - 1; i++)
-        {
-            bool sel = netFocused && i == _selectedIndex;
-            if (sel) buf.FillRect(1, nrow, leftW - 2, 1, CellStyle.SelectedRow);
-            var a = netActions[i];
-            var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldCyan : CellStyle.Default;
-            buf.WriteText(2, nrow++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
-        }
-
-        // Top-Right: System
+        // Top-Left: System
         var sysActions = BuildSystemActions();
-        buf.DrawBox(leftW, y, rightW, topH, sysFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default, T("System", "系统"));
+        buf.DrawBox(0, y, leftW, topH, sysFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default, T("System", "系统"));
         int srow = y + 1;
-        int rw = rightW - 4;
-        int rx = leftW + 2;
+        int lw = leftW - 4;
         for (int i = 0; i < sysActions.Count && srow < y + topH - 1; i++)
         {
             bool sel = sysFocused && i == _selectedIndex;
-            if (sel) buf.FillRect(leftW + 1, srow, rightW - 2, 1, CellStyle.SelectedRow);
+            if (sel) buf.FillRect(1, srow, leftW - 2, 1, CellStyle.SelectedRow);
             var a = sysActions[i];
             var nextVer = a.Id is "update" or "restart" ? (_engine.InstalledUpdateVersion ?? _engine.AvailableUpdate?.LatestVersion) : null;
             if (nextVer is not null && !sel)
@@ -1171,18 +1164,34 @@ public sealed class EmcpTui
                 var prefix = a.Id == "restart"
                     ? T("   ↻ Restart · ", "   ↻ 重启生效 · ")
                     : T("   ↑ Update · ", "   ↑ 立即更新 · ");
-                int cx = rx;
-                cx += buf.WriteText(cx, srow, prefix, CellStyle.Default, rw);
-                cx += buf.WriteText(cx, srow, $"v{Program.AppVersion}", CellStyle.StrikeDim, Math.Max(0, rx + rw - cx));
-                cx += buf.WriteText(cx, srow, " -> ", CellStyle.Dim, Math.Max(0, rx + rw - cx));
-                buf.WriteText(cx, srow, $"v{nextVer}", CellStyle.UnderlineCyan, Math.Max(0, rx + rw - cx));
+                int cx = 2;
+                cx += buf.WriteText(cx, srow, prefix, CellStyle.Default, lw);
+                cx += buf.WriteText(cx, srow, $"v{Program.AppVersion}", CellStyle.StrikeDim, Math.Max(0, 2 + lw - cx));
+                cx += buf.WriteText(cx, srow, " -> ", CellStyle.Dim, Math.Max(0, 2 + lw - cx));
+                buf.WriteText(cx, srow, $"v{nextVer}", CellStyle.UnderlineCyan, Math.Max(0, 2 + lw - cx));
                 srow++;
             }
             else
             {
                 var style = sel ? CellStyle.SelectedRow : a.Danger ? CellStyle.BoldRed : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
-                buf.WriteText(rx, srow++, $" {(sel ? "▸" : " ")} {a.Label}", style, rw);
+                buf.WriteText(2, srow++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
             }
+        }
+
+        // Top-Right: Network
+        var netActions = BuildNetworkActions();
+        buf.DrawBox(leftW, y, rightW, topH, netFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default,
+            T("Network", "组网"));
+        int nrow = y + 1;
+        int rw = rightW - 4;
+        int rx = leftW + 2;
+        for (int i = 0; i < netActions.Count && nrow < y + topH - 1; i++)
+        {
+            bool sel = netFocused && i == _selectedIndex;
+            if (sel) buf.FillRect(leftW + 1, nrow, rightW - 2, 1, CellStyle.SelectedRow);
+            var a = netActions[i];
+            var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldCyan : CellStyle.Default;
+            buf.WriteText(rx, nrow++, $" {(sel ? "▸" : " ")} {a.Label}", style, rw);
         }
 
         // Bottom: Full-width Activity Log
