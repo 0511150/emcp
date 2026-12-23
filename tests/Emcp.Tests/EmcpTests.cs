@@ -338,13 +338,12 @@ public sealed class EmcpTests
         Assert.Contains("Hostname (optional):", connectFrame);
         Assert.Contains("Peer Protocol:", connectFrame);
         Assert.Contains("[ < TCP >", connectFrame);
-        Assert.Contains("Peer Address:", connectFrame);
+        Assert.Contains("Peer Address (blank = listen 0.0.0.0):", connectFrame);
         Assert.Contains("[ e.g. public.easytier.top", connectFrame);
         Assert.DoesNotContain(":11010", connectFrame);
         Assert.Contains("TCP Proxy Protocol:", connectFrame);
         Assert.Contains("[ < Default (Native) >", connectFrame);
-        Assert.Contains("FEC (UDP Error Correction):", connectFrame);
-        Assert.Contains("[ < Off >", connectFrame);
+        Assert.DoesNotContain("FEC", connectFrame);
 
         // Toggle Peer Protocol (index 4) to WSS, edit Peer Address (index 5) with left/right cursor
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Network Name
@@ -367,16 +366,13 @@ public sealed class EmcpTests
         Assert.Contains("[ 1.2.3▏.4", midCursorFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.End, false, false, false));
 
-        // Navigate down to TCP Proxy Protocol (index 7) and toggle to QUIC, then FEC (index 8) On
+        // Navigate down to TCP Proxy Protocol (index 7) and toggle to QUIC
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Static IPv4
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // TCP Proxy Protocol
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // KCP
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // QUIC
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // FEC
-        await tui.HandleKeyAsync(new ConsoleKeyInfo(' ', ConsoleKey.Spacebar, false, false, false)); // On
         var toggledFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("[ < QUIC >", toggledFrame);
-        Assert.Contains("[ < On (EasyTier 2.7.1+) >", toggledFrame);
         Assert.Contains("[ 1.2.3.4", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
@@ -573,80 +569,65 @@ public sealed class EmcpTests
     }
 
     [Fact]
-    public void EasyTierArgs_MapProxyProtocolAndFec_IndependentlyFromPeerUrl()
+    public void EasyTierArgs_MapProxyProtocolAndEmptyPeerListener()
     {
-        // 1. Default + FEC off -> no proxy flags, no FEC flags, Peer URL preserved as-is
+        // 1. Default -> no proxy flags, Peer URL preserved
         var defArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
             PeerUrl = "tcp://public.easytier.top:11010",
-            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolDefault,
-            Fec = false
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolDefault
         });
         Assert.Contains("tcp://public.easytier.top:11010", defArgs);
         Assert.DoesNotContain("--enable-kcp-proxy", defArgs);
         Assert.DoesNotContain("--enable-quic-proxy", defArgs);
-        Assert.DoesNotContain("--enable-udp-fec", defArgs);
-        Assert.DoesNotContain("--enable-udp-fec-kcp", defArgs);
-        Assert.DoesNotContain("--enable-udp-fec-quic", defArgs);
+        Assert.DoesNotContain("-l", defArgs);
 
-        // 2. QUIC + FEC on -> --enable-quic-proxy + --enable-udp-fec + --enable-udp-fec-quic (Peer URL still tcp://)
-        var quicFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        // 2. QUIC -> --enable-quic-proxy
+        var quicArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
             PeerUrl = "tcp://public.easytier.top:11010",
-            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolQuic,
-            Fec = true
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolQuic
         });
-        Assert.Contains("tcp://public.easytier.top:11010", quicFecArgs);
-        Assert.Contains("--enable-quic-proxy", quicFecArgs);
-        Assert.DoesNotContain("--enable-kcp-proxy", quicFecArgs);
-        Assert.Contains("--enable-udp-fec", quicFecArgs);
-        Assert.Contains("--enable-udp-fec-quic", quicFecArgs);
-        Assert.DoesNotContain("--enable-udp-fec-kcp", quicFecArgs);
+        Assert.Contains("tcp://public.easytier.top:11010", quicArgs);
+        Assert.Contains("--enable-quic-proxy", quicArgs);
+        Assert.DoesNotContain("--enable-kcp-proxy", quicArgs);
 
-        // 3. KCP + FEC on -> --enable-kcp-proxy + --enable-udp-fec + --enable-udp-fec-kcp
-        var kcpFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        // 3. KCP -> --enable-kcp-proxy
+        var kcpArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
             PeerUrl = "wss://peer.example.com:11012",
-            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolKcp,
-            Fec = true
+            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolKcp
         });
-        Assert.Contains("wss://peer.example.com:11012", kcpFecArgs);
-        Assert.Contains("--enable-kcp-proxy", kcpFecArgs);
-        Assert.Contains("--enable-udp-fec", kcpFecArgs);
-        Assert.Contains("--enable-udp-fec-kcp", kcpFecArgs);
-        Assert.DoesNotContain("--enable-udp-fec-quic", kcpFecArgs);
+        Assert.Contains("wss://peer.example.com:11012", kcpArgs);
+        Assert.Contains("--enable-kcp-proxy", kcpArgs);
+        Assert.DoesNotContain("--enable-quic-proxy", kcpArgs);
 
-        // 4. Default + FEC on -> only --enable-udp-fec
-        var defFecArgs = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        // 4. Empty PeerUrl -> automatically listens on 0.0.0.0 with default port for selected PeerProtocol
+        var listenTcp = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
-            PeerUrl = "udp://1.2.3.4:11010",
-            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolDefault,
-            Fec = true
+            PeerProtocol = "tcp",
+            PeerUrl = ""
         });
-        Assert.Contains("--enable-udp-fec", defFecArgs);
-        Assert.DoesNotContain("--enable-udp-fec-kcp", defFecArgs);
-        Assert.DoesNotContain("--enable-udp-fec-quic", defFecArgs);
+        Assert.DoesNotContain("-p", listenTcp);
+        Assert.Contains("-l", listenTcp);
+        Assert.Contains("tcp://0.0.0.0:11010", listenTcp);
 
-        // 5. Fallback for older easytier-core (< 2.7.1): includeFec: false strips all FEC flags while keeping QUIC proxy
-        var legacyFallback = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        var listenQuic = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
         {
             Name = "net1",
             Secret = "sec1",
-            PeerUrl = "tcp://public.easytier.top:11010",
-            ProxyProtocol = Emcp.Net.EmcpNetworkConfig.ProtocolQuic,
-            Fec = true
-        }, includeFec: false);
-        Assert.Contains("--enable-quic-proxy", legacyFallback);
-        Assert.DoesNotContain("--enable-udp-fec", legacyFallback);
-        Assert.DoesNotContain("--enable-udp-fec-quic", legacyFallback);
+            PeerProtocol = "quic",
+            PeerUrl = ""
+        });
+        Assert.Contains("quic://0.0.0.0:11012", listenQuic);
     }
 
     [Fact]

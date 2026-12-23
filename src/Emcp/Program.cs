@@ -11,7 +11,7 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.35";
+    public const string AppVersion = "1.0.36";
 
     internal static bool IsMcpShareProcessCommand(string? processNameOrCmdline)
     {

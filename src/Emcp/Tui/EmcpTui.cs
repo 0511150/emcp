@@ -441,8 +441,7 @@ public sealed class EmcpTui
         {
             bool on = mounted.Contains(a.Id);
             if (!a.Installed && !on) continue;
-            var tag = a.HasHotReloadGateway ? T("[hot-reload]", "[热加载]") : T("[config]", "[配置文件]");
-            rows.Add(("app", a.Id, $"{a.Name,-18}  {tag}", on, on));
+            rows.Add(("app", a.Id, a.Name, on, on));
         }
 
         if (_mountLocalRow is { Kind: ServiceKind.Shell })
@@ -521,7 +520,7 @@ public sealed class EmcpTui
                 string.IsNullOrWhiteSpace(existing?.PeerProtocol) ? PeerAddresses.Tcp : existing.PeerProtocol,
                 "",
                 PeerAddresses.Choices.Select(c => (c.Scheme, c.Label)).ToList()),
-            new(T("Peer Address", "Peer 地址"), existing?.PeerUrl ?? "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
+            new(T("Peer Address (blank = listen 0.0.0.0)", "Peer 地址（留空按 0.0.0.0 自动开放监听端口）"), existing?.PeerUrl ?? "", T("e.g. public.easytier.top", "例如 public.easytier.top")),
             new(T("Static IPv4 (optional)", "静态 IPv4（可选）"), existing?.StaticIpv4 ?? "", T("leave blank for DHCP", "留空自动分配")),
             new(
                 T("TCP Proxy Protocol", "代理协议"),
@@ -531,14 +530,6 @@ public sealed class EmcpTui
                     (EmcpNetworkConfig.ProtocolDefault, T("Default (Native)", "默认（原生）")),
                     (EmcpNetworkConfig.ProtocolKcp, "KCP"),
                     (EmcpNetworkConfig.ProtocolQuic, "QUIC")
-                ]),
-            new(
-                T("FEC (UDP Error Correction)", "前向纠错（FEC）"),
-                existing?.Fec == true ? "on" : "off",
-                "",
-                [
-                    ("off", T("Off", "关闭")),
-                    ("on", T("On (EasyTier 2.7.1+)", "开启（需 EasyTier 2.7.1+）"))
                 ])
         ];
         _formFieldIndex = 0;
@@ -671,7 +662,7 @@ public sealed class EmcpTui
                             SetStatus(ok
                                 ? (wasMounted
                                     ? T($"Unmounted '{fresh.Name}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.Name}」")
-                                    : T($"Mounted '{fresh.Name}' to {app.Name}", $"已挂载「{fresh.Name}」到 {app.Name}（热加载已生效）"))
+                                    : T($"Mounted '{fresh.Name}' to {app.Name}", $"已挂载「{fresh.Name}」到 {app.Name}"))
                                 : msg, !ok);
                         }
                         else if (_mountRemoteRow is not null)
@@ -685,7 +676,7 @@ public sealed class EmcpTui
                             SetStatus(ok
                                 ? (wasMounted
                                     ? T($"Unmounted '{fresh.EntryName}' from {app.Name}", $"已从 {app.Name} 卸载「{fresh.EntryName}」")
-                                    : T($"Mounted '{fresh.EntryName}' to {app.Name}", $"已挂载「{fresh.EntryName}」到 {app.Name}（热加载已生效）"))
+                                    : T($"Mounted '{fresh.EntryName}' to {app.Name}", $"已挂载「{fresh.EntryName}」到 {app.Name}"))
                                 : msg, !ok);
                         }
                     }
@@ -886,7 +877,6 @@ public sealed class EmcpTui
                 PeerUrl = _formFields[5].Value.Trim(),
                 StaticIpv4 = string.IsNullOrWhiteSpace(_formFields[6].Value) ? null : _formFields[6].Value.Trim(),
                 ProxyProtocol = EmcpNetworkConfig.NormalizeProxyProtocol(_formFields[7].Value),
-                Fec = string.Equals(_formFields[8].Value, "on", StringComparison.OrdinalIgnoreCase),
                 Trusted = true,
                 AutoStart = true
             };

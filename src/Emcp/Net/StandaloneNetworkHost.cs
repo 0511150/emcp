@@ -42,11 +42,6 @@ public sealed class EmcpNetworkConfig
     /// <c>default</c>（不启用代理，原生透传）、<c>kcp</c>（<c>--enable-kcp-proxy</c>）、<c>quic</c>（<c>--enable-quic-proxy</c>）。
     /// </summary>
     public string ProxyProtocol { get; set; } = ProtocolDefault;
-    /// <summary>
-    /// UDP 前向纠错（FEC，需 EasyTier 2.7.1+）：开启时启用 <c>--enable-udp-fec</c>，
-    /// 并按 <see cref="ProxyProtocol"/> 自动附加 <c>--enable-udp-fec-kcp</c> 或 <c>--enable-udp-fec-quic</c>。
-    /// </summary>
-    public bool Fec { get; set; }
     /// <summary>完全信任该网络（与 EasyTier-With-Extension 保持一致的安全模型）。</summary>
     public bool Trusted { get; set; } = true;
     /// <summary>启动 emcp 时自动连接（默认开启；仅在用户手动停止后置为 true 才不自动连）。</summary>
@@ -382,7 +377,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         return PeerAddresses.Expand(scheme, entries);
     }
 
-    public static List<string> BuildEasyTierArgs(EmcpNetworkConfig config, bool includeFec = true)
+    public static List<string> BuildEasyTierArgs(EmcpNetworkConfig config)
     {
         var args = new List<string>
         {
@@ -394,10 +389,22 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             args.Add("--hostname");
             args.Add(config.Hostname.Trim());
         }
-        foreach (var peer in ExpandPeerUrls(config.PeerUrl, config.PeerProtocol))
+        var peers = ExpandPeerUrls(config.PeerUrl, config.PeerProtocol);
+        if (peers.Count > 0)
         {
-            args.Add("-p");
-            args.Add(peer);
+            foreach (var peer in peers)
+            {
+                args.Add("-p");
+                args.Add(peer);
+            }
+        }
+        else
+        {
+            // Peer 留空时按 0.0.0.0 自动开放对应协议的默认监听端口
+            var scheme = string.IsNullOrWhiteSpace(config.PeerProtocol) ? PeerAddresses.Tcp : config.PeerProtocol.Trim().ToLowerInvariant();
+            var port = PeerAddresses.DefaultPort(scheme) ?? 11010;
+            args.Add("-l");
+            args.Add($"{scheme}://0.0.0.0:{port}");
         }
         if (!string.IsNullOrWhiteSpace(config.StaticIpv4))
         {
@@ -414,15 +421,6 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             args.Add("--enable-kcp-proxy");
         else if (proto == EmcpNetworkConfig.ProtocolQuic)
             args.Add("--enable-quic-proxy");
-
-        if (includeFec && config.Fec)
-        {
-            args.Add("--enable-udp-fec");
-            if (proto == EmcpNetworkConfig.ProtocolKcp)
-                args.Add("--enable-udp-fec-kcp");
-            else if (proto == EmcpNetworkConfig.ProtocolQuic)
-                args.Add("--enable-udp-fec-quic");
-        }
 
         return args;
     }
@@ -455,8 +453,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
                 _log($"[easytier] {privMsg}");
         }
 
-        bool fecDowngraded = false;
-        var args = BuildEasyTierArgs(config, includeFec: true);
+        var args = BuildEasyTierArgs(config);
         try
         {
             if (OperatingSystem.IsLinux() && _dataDir is not null)
@@ -464,22 +461,9 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
                 var logDir = LogsDir!;
                 Directory.CreateDirectory(logDir);
                 var logPath = Path.Combine(logDir, $"easytier-{SanitizeFileId(id)}.log");
-                long logOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
 
                 var pid = SpawnDetachedLinuxCore(corePath, args, useSudo, logPath);
                 if (pid <= 0) return (false, "Failed to start detached easytier-core process");
-
-                if (config.Fec)
-                {
-                    var earlyErr = await ProbeEarlyUnsupportedFecDetachedAsync(pid, logPath, logOffset, ct).ConfigureAwait(false);
-                    if (earlyErr is not null)
-                    {
-                        fecDowngraded = true;
-                        _log($"[easytier:{config.Name}] Core rejected UDP FEC flags ({earlyErr}); retrying without FEC (requires EasyTier 2.7.1+)");
-                        pid = SpawnDetachedLinuxCore(corePath, BuildEasyTierArgs(config, includeFec: false), useSudo, logPath);
-                        if (pid <= 0) return (false, "Failed to start detached easytier-core process");
-                    }
-                }
 
                 var managedDetached = ManagedCoreProcess.Detached(id, config, pid, useSudo, logPath, IsEasyTierPidAlive);
                 _managedCores[id] = managedDetached;
@@ -491,38 +475,20 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
                     LogPath = logPath,
                     Config = config
                 });
-                _log($"[easytier] Started detached network \"{config.DisplayName}\" (PID {pid}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)}, fec={(config.Fec && !fecDowngraded ? "on" : "off")})");
+                _log($"[easytier] Started detached network \"{config.DisplayName}\" (PID {pid}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)})");
                 RefreshSnapshot();
-                return fecDowngraded
-                    ? (true, $"Started easytier-core (PID {pid}) without FEC (core < 2.7.1)")
-                    : (true, $"Started easytier-core (PID {pid}), waiting for virtual IP...");
+                return (true, $"Started easytier-core (PID {pid}), waiting for virtual IP...");
             }
 
             var proc = SpawnCore(corePath, args, useSudo);
             if (proc is null) return (false, "Failed to start easytier-core process");
 
-            if (config.Fec)
-            {
-                // Detect older easytier-core (< 2.7.1) that rejects --enable-udp-fec* immediately
-                var earlyErr = await ProbeEarlyUnsupportedFecAsync(proc, ct).ConfigureAwait(false);
-                if (earlyErr is not null)
-                {
-                    try { proc.Dispose(); } catch { }
-                    fecDowngraded = true;
-                    _log($"[easytier:{config.Name}] Core rejected UDP FEC flags ({earlyErr}); retrying without FEC (requires EasyTier 2.7.1+)");
-                    proc = SpawnCore(corePath, BuildEasyTierArgs(config, includeFec: false), useSudo);
-                    if (proc is null) return (false, "Failed to start easytier-core process");
-                }
-            }
-
             var managed = ManagedCoreProcess.Attached(id, config, proc);
             _managedCores[id] = managed;
             _ = Task.Run(() => DrainOutputAsync(managed));
-            _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)}, fec={(config.Fec && !fecDowngraded ? "on" : "off")})");
+            _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)})");
             RefreshSnapshot();
-            return fecDowngraded
-                ? (true, $"Started easytier-core (PID {proc.Id}) without FEC (core < 2.7.1)")
-                : (true, $"Started easytier-core (PID {proc.Id}), waiting for virtual IP...");
+            return (true, $"Started easytier-core (PID {proc.Id}), waiting for virtual IP...");
         }
         catch (Exception ex)
         {
