@@ -121,7 +121,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private readonly StandaloneNetworkHost _network;
     private readonly Gateway _gateway;
 
-    private readonly AntigravityMcpGateway _claudeGateway = new("claude", compatTools: true);
+    private readonly AntigravityMcpGateway _claudeGateway = new("claude", compatTools: false);
     private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
     private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
 
@@ -139,6 +139,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private bool _clisScanned;
     private List<ServicePeerInfo> _servicePeers = [];
     private UpdateInfo? _availableUpdate;
+    private string? _installedUpdateVersion;
     private Task? _tickTask;
     private int _rev;
     private int _disposed;
@@ -188,11 +189,19 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     public AntigravityMcpGateway AntigravityGateway => _antigravityGateway;
     public IReadOnlyList<IAppAdapter> Adapters => _adapters;
     public UpdateInfo? AvailableUpdate => _availableUpdate;
+    public string? InstalledUpdateVersion => _installedUpdateVersion;
+
+    internal void MarkUpdateInstalled(string version)
+    {
+        _installedUpdateVersion = version;
+        _availableUpdate = null;
+        NotifyChanged();
+    }
 
     public async Task<UpdateInfo?> CheckForUpdateAsync(CancellationToken ct = default)
     {
         var info = await AutoUpdater.CheckForUpdateAsync(ct).ConfigureAwait(false);
-        if (info is not null)
+        if (info is not null && !string.Equals(info.LatestVersion, _installedUpdateVersion, StringComparison.OrdinalIgnoreCase))
         {
             _availableUpdate = info;
             Log("INFO", $"New version available: v{info.LatestVersion}");
@@ -203,10 +212,17 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     public async Task<(bool Ok, string Message)> ApplyAvailableUpdateAsync(CancellationToken ct = default)
     {
+        if (_installedUpdateVersion is { } installed)
+            return (true, EmcpLang.T($"v{installed} is already installed. Select Restart to apply.", $"v{installed} 已安装完成，请选择重启生效。"));
         var info = _availableUpdate ?? await CheckForUpdateAsync(ct).ConfigureAwait(false);
         if (info is null)
             return (true, EmcpLang.T($"Already up to date (v{Program.AppVersion})", $"当前已是最新版本（v{Program.AppVersion}）"));
         var res = await AutoUpdater.ApplyUpdateAsync(info, ct).ConfigureAwait(false);
+        if (res.Ok)
+        {
+            _installedUpdateVersion = info.LatestVersion;
+            _availableUpdate = null;
+        }
         Log(res.Ok ? "INFO" : "ERR", res.Message);
         NotifyChanged();
         return res;
@@ -1555,7 +1571,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     public IReadOnlyList<GatewayInfo> GetGatewayInfos()
     {
         var list = new List<GatewayInfo>();
-        AddGatewayInfo(list, "claude", "Claude Code CLI", "compat meta-tools + list_changed + dual-write ~/.claude.json", _claudeGateway, false);
+        AddGatewayInfo(list, "claude", "Claude Code CLI", "native notifications/tools/list_changed + ~/.claude.json", _claudeGateway, false);
         var codexAdapter = _adapters.OfType<CodexAdapter>().FirstOrDefault();
         bool codexSock = codexAdapter is not null && File.Exists(codexAdapter.ControlSocketPath);
         AddGatewayInfo(list, "codex", "Codex CLI / App", "compat meta-tools + list_changed + control socket + config.toml", _codexGateway, codexSock);

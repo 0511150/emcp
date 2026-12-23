@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using Emcp.Core;
@@ -10,7 +11,7 @@ namespace Emcp;
 internal static class Program
 {
     public const string AppTitle = "emcp - A TUI for MCP sharing";
-    public const string AppVersion = "1.0.7";
+    public const string AppVersion = "1.0.8";
 
     internal static string? CheckEnvironment(bool isLinux, Func<IEnumerable<string>>? runningProcessNames = null)
     {
@@ -46,6 +47,7 @@ internal static class Program
     {
         Console.OutputEncoding = Encoding.UTF8;
 
+        var rawArgs = args;
         // Parse optional --lang en|zh flag
         var argList = new List<string>(args.Length);
         for (int i = 0; i < args.Length; i++)
@@ -156,12 +158,51 @@ internal static class Program
             cts.Cancel();
         };
 
-        await using var engine = new EmcpEngine();
-        await engine.StartAsync(cts.Token).ConfigureAwait(false);
-        var tui = new EmcpTui(engine);
-        await tui.RunAsync(cts.Token).ConfigureAwait(false);
+        bool restartRequested;
+        await using (var engine = new EmcpEngine())
+        {
+            await engine.StartAsync(cts.Token).ConfigureAwait(false);
+            var tui = new EmcpTui(engine);
+            await tui.RunAsync(cts.Token).ConfigureAwait(false);
+            restartRequested = tui.RestartRequested;
+        }
+
+        if (restartRequested)
+        {
+            RestartSelf(rawArgs);
+        }
         return 0;
     }
+
+    private static void RestartSelf(string[] rawArgs)
+    {
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrWhiteSpace(exe) || !File.Exists(exe)) return;
+
+        if (OperatingSystem.IsLinux())
+        {
+            var argv = new string?[rawArgs.Length + 2];
+            argv[0] = exe;
+            for (int i = 0; i < rawArgs.Length; i++) argv[i + 1] = rawArgs[i];
+            argv[^1] = null;
+            // Replace current process image in-place so the updated binary takes over the same TTY seamlessly
+            _ = Execv(exe, argv);
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo(exe) { UseShellExecute = false };
+            foreach (var a in rawArgs) psi.ArgumentList.Add(a);
+            using var proc = Process.Start(psi);
+            proc?.WaitForExit();
+        }
+        catch
+        {
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "execv", SetLastError = true, CharSet = CharSet.Ansi)]
+    private static extern int Execv(string path, string?[] argv);
 
     private static async Task<int> RunDaemonAsync()
     {

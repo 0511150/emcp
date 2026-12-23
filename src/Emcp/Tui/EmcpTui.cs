@@ -76,11 +76,12 @@ public sealed class EmcpTui
     {
         _engine = engine;
         _statusMessage = T("Ready — ↑↓ Select  ←→ Switch view  Enter Actions / Mount  a Add",
-            "就绪 — ↑↓ 选择  ←→ 切换页面  回车 操作 / 挂载  a 添加");
+            "就绪 — ↑↓ 选择  ←→ 切换页面  Enter 操作 / 挂载  a 添加");
         _engine.StateChanged += () => Interlocked.Exchange(ref _dirty, 1);
     }
 
     public bool IsRunning => _running;
+    public bool RestartRequested { get; private set; }
 
     public TuiTab CurrentTab
     {
@@ -195,6 +196,7 @@ public sealed class EmcpTui
                 else if (_tab == TuiTab.Network) OpenConnectNetworkModal();
                 return;
             case ConsoleKey.Enter:
+            case ConsoleKey.Spacebar:
                 await ExecuteCurrentSelectionAsync(ct).ConfigureAwait(false);
                 return;
         }
@@ -306,6 +308,11 @@ public sealed class EmcpTui
             var act = actions[_selectedIndex];
             switch (act.Id)
             {
+                case "restart":
+                    RestartRequested = true;
+                    _running = false;
+                    SetStatus(T("Restarting emcp...", "正在重启 emcp..."));
+                    break;
                 case "update":
                     SetStatus(T("Checking for updates...", "正在检查更新..."));
                     var (ok, msg) = await _engine.ApplyAvailableUpdateAsync(ct).ConfigureAwait(false);
@@ -362,19 +369,22 @@ public sealed class EmcpTui
 
     private List<MenuAction> BuildSystemActions()
     {
+        var installedVer = _engine.InstalledUpdateVersion;
         var upd = _engine.AvailableUpdate;
-        var updLabel = upd is not null
-            ? T($"↑ Install Update v{upd.LatestVersion} (current v{Program.AppVersion})", $"↑ 立即更新至 v{upd.LatestVersion}（当前 v{Program.AppVersion}）")
-            : T($"↻ Check for Updates (v{Program.AppVersion})", $"↻ 检查更新（当前 v{Program.AppVersion}）");
+        MenuAction updateOrRestart = installedVer is not null
+            ? new("restart", T($"↻ Restart emcp (v{installedVer})", $"↻ 重启 emcp（v{installedVer}）"), Highlight: true)
+            : upd is not null
+                ? new("update", T($"↑ Install Update v{upd.LatestVersion} (current v{Program.AppVersion})", $"↑ 立即更新至 v{upd.LatestVersion}（当前 v{Program.AppVersion}）"), Highlight: true)
+                : new("update", T($"↻ Check for Updates (v{Program.AppVersion})", $"↻ 检查更新（当前 v{Program.AppVersion}）"));
 
         return
         [
-            new("update", updLabel, Highlight: upd is not null),
+            updateOrRestart,
             new("register_gw", T("+ Register Hot-Reload Gateways", "+ 为已安装 AI 工具注册热加载")),
             new("test_gw", T("✓ Run Hot-Reload Self-Test", "✓ 运行热加载自检")),
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
-            new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）")),
+            new("lang", T("Language: English", "界面语言：简体中文")),
             new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
         ];
     }
@@ -537,14 +547,14 @@ public sealed class EmcpTui
             case ModalKind.Inspect:
                 if (key.Key == ConsoleKey.UpArrow) _inspectScroll = Math.Max(0, _inspectScroll - 1);
                 else if (key.Key == ConsoleKey.DownArrow) _inspectScroll = Math.Min(Math.Max(0, _inspectLines.Count - 1), _inspectScroll + 1);
-                else if (key.Key == ConsoleKey.Enter) _modal = ModalKind.None;
+                else if (key.Key is ConsoleKey.Enter or ConsoleKey.Spacebar) _modal = ModalKind.None;
                 return;
 
             case ModalKind.McpActions:
                 var entries = BuildMcpActionEntries();
                 if (key.Key == ConsoleKey.UpArrow) _modalSelection = Math.Max(0, _modalSelection - 1);
                 else if (key.Key == ConsoleKey.DownArrow) _modalSelection = Math.Min(entries.Count - 1, _modalSelection + 1);
-                else if (key.Key == ConsoleKey.Enter && _modalSelection < entries.Count)
+                else if (key.Key is ConsoleKey.Enter or ConsoleKey.Spacebar && _modalSelection < entries.Count)
                 {
                     var item = entries[_modalSelection];
                     if (item.Kind == "app")
@@ -617,7 +627,7 @@ public sealed class EmcpTui
                 var uChoices = BuildUninstallChoices();
                 if (key.Key == ConsoleKey.UpArrow) _modalSelection = Math.Max(0, _modalSelection - 1);
                 else if (key.Key == ConsoleKey.DownArrow) _modalSelection = Math.Min(uChoices.Count - 1, _modalSelection + 1);
-                else if (key.Key == ConsoleKey.Enter && _modalSelection < uChoices.Count)
+                else if (key.Key is ConsoleKey.Enter or ConsoleKey.Spacebar && _modalSelection < uChoices.Count)
                 {
                     var choice = uChoices[_modalSelection].Id;
                     if (choice == "cancel")
@@ -1068,7 +1078,7 @@ public sealed class EmcpTui
     private void DrawInspectorMounts(ScreenBuffer buf, int ix, ref int row, int stopY, int iw, IReadOnlySet<string> mounted)
     {
         if (row >= stopY) return;
-        buf.WriteText(ix, row++, T("AI Tools (Enter to mount)", "已挂载 AI 工具（回车管理）"), CellStyle.Bold, iw);
+        buf.WriteText(ix, row++, T("AI Tools (Enter to mount)", "已挂载 AI 工具（Enter 管理）"), CellStyle.Bold, iw);
         var apps = _engine.GetAppSummaries()
             .OrderByDescending(a => a.Installed)
             .ThenByDescending(a => mounted.Contains(a.Id))
@@ -1215,7 +1225,7 @@ public sealed class EmcpTui
         buf.FillRect(0, keysY, buf.Width, 1, CellStyle.FooterBar);
         var keys = T(
             " ↑↓ Select   ←→ Switch View   Enter Open / Mount   a Add   Ctrl+C Exit",
-            " ↑↓ 选择   ←→ 切换页面   回车 操作 / 挂载   a 添加   Ctrl+C 退出");
+            " ↑↓ 选择   ←→ 切换页面   Enter 操作 / 挂载   a 添加   Ctrl+C 退出");
         buf.WriteText(0, keysY, keys, CellStyle.FooterBar, buf.Width);
     }
 
@@ -1236,7 +1246,7 @@ public sealed class EmcpTui
         {
             case ModalKind.McpActions:
                 var entries = BuildMcpActionEntries();
-                buf.WriteText(mx + 2, my + 1, T("↑↓ Select   Enter Toggle / Run   Esc Close", "↑↓ 选择   回车 勾选 / 执行   Esc 关闭"), CellStyle.Dim, innerW);
+                buf.WriteText(mx + 2, my + 1, T("↑↓ Select   Enter Toggle / Run   Esc Close", "↑↓ 选择   Enter 勾选 / 执行   Esc 关闭"), CellStyle.Dim, innerW);
                 int maxVis = mh - 4;
                 int offset = Math.Max(0, _modalSelection - maxVis + 1);
                 for (int i = 0; i < maxVis && offset + i < entries.Count; i++)
@@ -1256,7 +1266,7 @@ public sealed class EmcpTui
                 buf.WriteText(mx + 2, my + 1, T("Program binary : ", "程序文件：") + binPath, CellStyle.ModalBg, innerW);
                 buf.WriteText(mx + 2, my + 2, T("User data      : ", "用户数据：") + _engine.DataDirectory, CellStyle.ModalBg, innerW);
                 buf.WriteText(mx + 2, my + 3, T("EasyTier       : Existing EasyTier services will NOT be affected.", "EasyTier 服务：现有 EasyTier 服务与核心不会受影响。"), CellStyle.Green, innerW);
-                buf.WriteText(mx + 2, my + 5, T("↑↓ Select   Enter Confirm   Esc Cancel", "↑↓ 选择   回车 确认   Esc 取消"), CellStyle.Dim, innerW);
+                buf.WriteText(mx + 2, my + 5, T("↑↓ Select   Enter Confirm   Esc Cancel", "↑↓ 选择   Enter 确认   Esc 取消"), CellStyle.Dim, innerW);
                 var choices = BuildUninstallChoices();
                 for (int i = 0; i < choices.Count && my + 7 + i < my + mh - 1; i++)
                 {
@@ -1276,8 +1286,8 @@ public sealed class EmcpTui
             case ModalKind.ConnectNetwork:
                 bool hasOptions = _formFields.Any(f => f.Options is { Count: > 0 });
                 var hint = hasOptions
-                    ? T("↑↓ Next   ←→/Space Toggle   Enter Submit   Esc Cancel", "↑↓ 切换字段   ←→/空格 切换选项   回车 提交   Esc 取消")
-                    : T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   回车 提交   Esc 取消");
+                    ? T("↑↓ Next   ←→/Space Toggle   Enter Submit   Esc Cancel", "↑↓ 切换字段   ←→/Space 切换选项   Enter 提交   Esc 取消")
+                    : T("↑↓ Next field   Enter Submit   Esc Cancel", "↑↓ 切换输入框   Enter 提交   Esc 取消");
                 buf.WriteText(mx + 2, my + 1, hint, CellStyle.Dim, innerW);
                 for (int i = 0; i < _formFields.Count; i++)
                 {

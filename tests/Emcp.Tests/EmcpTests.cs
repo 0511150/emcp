@@ -73,16 +73,16 @@ public sealed class EmcpTests
         Assert.Contains("mcp__demo-mcp", settingsJson);
         Assert.Contains("mcp__" + AntigravityMcpGateway.ServerName, settingsJson);
 
-        // 3. 验证 Claude Code 本地热加载网关已启动且暴露 compat meta-tools
+        // 3. 验证 Claude Code 本地热加载网关已启动且使用原生 list_changed（不挂 compat 元工具）
         Assert.True(engine.ClaudeGateway.Listening);
-        Assert.True(engine.ClaudeGateway.CompatToolsEnabled);
+        Assert.False(engine.ClaudeGateway.CompatToolsEnabled);
         Assert.True(engine.ClaudeGateway.HasBackend("demo-mcp"));
 
         var probe = await McpClient.ProbeHttpAsync(engine.ClaudeGateway.Url, null, McpTransport.Http, TimeSpan.FromSeconds(5), CancellationToken.None);
         Assert.True(probe.Ok, probe.Error);
-        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatSearchTool);
-        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatDescribeTool);
-        Assert.Contains(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatCallTool);
+        Assert.DoesNotContain(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatSearchTool);
+        Assert.DoesNotContain(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatDescribeTool);
+        Assert.DoesNotContain(probe.Tools, t => t.Name == AntigravityMcpGateway.CompatCallTool);
 
         // 4. 卸载后同步移除原生条目与网关后端
         var (uok, _) = engine.UnmountFromApp("claude", "demo-mcp");
@@ -114,8 +114,8 @@ public sealed class EmcpTests
         Assert.Equal(3, results.Count);
         Assert.All(results, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
 
-        // Claude & Codex 启用 compatTools (3 个元工具)，Antigravity 使用原生 list_changed (0 个元工具)
-        Assert.Equal(3, results.Single(r => r.AppId == "claude").ToolCount);
+        // 仅原生不支持 list_changed 的 Codex 启用 compatTools (3 个元工具)；Claude & Antigravity 使用原生 list_changed (0 个元工具)
+        Assert.Equal(0, results.Single(r => r.AppId == "claude").ToolCount);
         Assert.Equal(3, results.Single(r => r.AppId == "codex").ToolCount);
         Assert.Equal(0, results.Single(r => r.AppId == "antigravity").ToolCount);
     }
@@ -277,11 +277,11 @@ public sealed class EmcpTests
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
 
-        // Open Mount & Actions modal with Enter (EN): must ONLY show installed CLIs (no "(not found)" rows)
+        // Open Mount & Actions modal with Space (equivalent to Enter): must ONLY show installed CLIs (no "(not found)" rows)
         Directory.CreateDirectory(Path.Combine(env.Home, ".claude"));
         engine.ReloadAllApps();
         tui.CurrentTab = TuiTab.Mcps;
-        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo(' ', ConsoleKey.Spacebar, false, false, false));
         var mountFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Mount & Actions", mountFrame);
         Assert.Contains("Claude Code", mountFrame);
@@ -340,12 +340,20 @@ public sealed class EmcpTests
         Assert.DoesNotContain("public.easytier.top:11010tcp://", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // System tab must render Uninstall emcp... in red (BoldRed ANSI) and open safe confirmation modal
+        // System tab must render Uninstall emcp... in red (BoldRed ANSI), omit "(Enter to switch)", and turn update into Restart after update
         tui.CurrentTab = TuiTab.System;
         var sysBuf = tui.RenderFrame(108, 28);
         var sysWithUninstall = string.Join("\n", sysBuf.ToPlainLines());
         Assert.Contains("Uninstall emcp...", sysWithUninstall);
+        Assert.DoesNotContain("(Enter to switch)", sysWithUninstall);
         Assert.Contains("\x1b[0;1;31m   × Uninstall emcp...", sysBuf.BuildAnsiFrame());
+
+        engine.MarkUpdateInstalled("1.0.8");
+        var restartFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Restart emcp (v1.0.8)", restartFrame);
+        Assert.DoesNotContain("Install Update", restartFrame);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+        Assert.True(tui.RestartRequested);
         for (int s = 0; s < 6; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
