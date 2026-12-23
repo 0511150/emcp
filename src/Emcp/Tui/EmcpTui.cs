@@ -1122,11 +1122,16 @@ public sealed class EmcpTui
         buf.DrawBox(0, y, leftW, h, CellStyle.Cyan, CellStyle.Default, T("Network Actions", "组网操作"));
         int row = y + 1;
         int lw = leftW - 4;
-        var gw = _engine.Network.GatewayListening
-            ? T("● Listening on 65000", "● 已监听 65000 端口")
-            : T("○ Idle", "○ 未监听");
-        buf.WriteText(2, row++, T("Gateway  ", "统一网关：") + gw, _engine.Network.GatewayListening ? CellStyle.Green : CellStyle.Yellow, lw);
-        row++;
+        var nets = _engine.Network.GetNetworksSnapshot();
+        if (nets.Count > 0)
+        {
+            var summary = string.Join(", ", nets.Select(n => $"{n.Ipv4} ({n.DisplayName})"));
+            buf.WriteText(2, row++, T("Virtual Net  ● ", "虚拟网络  ● ") + summary, CellStyle.Green, lw);
+        }
+        else
+        {
+            buf.WriteText(2, row++, T("Virtual Net  ○ Not connected", "虚拟网络  ○ 未连接"), CellStyle.Dim, lw);
+        }
 
         for (int i = 0; i < actions.Count && row < y + h - 1; i++)
         {

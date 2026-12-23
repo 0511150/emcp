@@ -294,8 +294,10 @@ public sealed class EmcpTests
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false));
         Assert.Equal(TuiTab.Network, tui.CurrentTab);
 
-        // Network tab must include Connect EasyTier Network and NOT Direct Peer IP
+        // Network tab must show Virtual Net status (not Gateway Idle), include Connect EasyTier Network, and NOT Direct Peer IP
         var netFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("Virtual Net", netFrame);
+        Assert.DoesNotContain("Gateway  ", netFrame);
         Assert.Contains("Connect EasyTier Network", netFrame);
         Assert.DoesNotContain("Direct Peer", netFrame);
 
