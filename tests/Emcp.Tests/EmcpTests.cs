@@ -368,9 +368,9 @@ public sealed class EmcpTests
         Assert.Contains("[ 1.2.3.4", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // LeftArrow focuses System pane (top-left) inside Settings; verify Uninstall emcp... in red & Restart after update
-        tui.CurrentTab = TuiTab.Settings;
+        // LeftArrow from Network pane moves back to System pane (top-left); verify Uninstall emcp... in red & Restart after update
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
+        Assert.Equal(TuiTab.Settings, tui.CurrentTab);
         var sysBuf = tui.RenderFrame(108, 28);
         var sysWithUninstall = string.Join("\n", sysBuf.ToPlainLines());
         Assert.Contains("Uninstall emcp...", sysWithUninstall);
@@ -393,6 +393,18 @@ public sealed class EmcpTests
         Assert.Contains("Uninstall emcp binary only (keep user config & data)", uninstallModal);
         // Pressing Enter immediately hits default "Cancel" and closes modal safely
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
+
+        // Verify Left/Right cyclic navigation: System <- -> Network <- -> MCPs
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false)); // System -> MCPs
+        Assert.Equal(TuiTab.Mcps, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // MCPs -> System
+        Assert.Equal(TuiTab.Settings, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // System -> Network
+        Assert.Equal(TuiTab.Settings, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.RightArrow, false, false, false)); // Network -> MCPs
+        Assert.Equal(TuiTab.Mcps, tui.CurrentTab);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false)); // MCPs -> Network
+        Assert.Equal(TuiTab.Settings, tui.CurrentTab);
 
         // Chinese rendering
         EmcpLang.SetLanguage("zh");

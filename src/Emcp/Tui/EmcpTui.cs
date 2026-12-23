@@ -177,17 +177,33 @@ public sealed class EmcpTui
                 SwitchTab(_tab == TuiTab.Mcps ? TuiTab.Settings : TuiTab.Mcps);
                 return;
             case ConsoleKey.LeftArrow:
-                if (_tab == TuiTab.Settings && _settingsPane != 0)
+                if (_tab == TuiTab.Mcps)
+                {
+                    SwitchTab(TuiTab.Settings, settingsPane: 1);
+                }
+                else if (_settingsPane == 1)
                 {
                     _settingsPane = 0;
                     _selectedIndex = 0;
                 }
+                else
+                {
+                    SwitchTab(TuiTab.Mcps);
+                }
                 return;
             case ConsoleKey.RightArrow:
-                if (_tab == TuiTab.Settings && _settingsPane != 1)
+                if (_tab == TuiTab.Mcps)
+                {
+                    SwitchTab(TuiTab.Settings, settingsPane: 0);
+                }
+                else if (_settingsPane == 0)
                 {
                     _settingsPane = 1;
                     _selectedIndex = 0;
+                }
+                else
+                {
+                    SwitchTab(TuiTab.Mcps);
                 }
                 return;
             case ConsoleKey.UpArrow:
@@ -216,10 +232,10 @@ public sealed class EmcpTui
         }
     }
 
-    private void SwitchTab(TuiTab next)
+    private void SwitchTab(TuiTab next, int settingsPane = 0)
     {
         _tab = next;
-        _settingsPane = 0; // 0 = System (Left), 1 = Network (Right)
+        _settingsPane = settingsPane; // 0 = System (Left), 1 = Network (Right)
         _selectedIndex = 0;
         _scrollOffset = 0;
         if (next == TuiTab.Mcps) EnsureSelectableMcpRow();
