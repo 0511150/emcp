@@ -305,10 +305,20 @@ public sealed class EmcpTests
         Assert.Contains("FEC (UDP Error Correction):", connectFrame);
         Assert.Contains("[ < Off >", connectFrame);
 
-        // Move down to Peer Node URL (index 2) and type a custom peer URL directly (must NOT append to a prefilled default)
+        // Move down to Peer Node URL (index 2), type "tcp://1.2.3.4", move cursor left & edit mid-string
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Secret
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false)); // Peer Node URL
-        foreach (var ch in "tcp://1.2.3.4:11010")
+        foreach (var ch in "tcp://1.2.4")
+            await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
+        // Move cursor left twice (before ".4"), insert ".3", verify caret renders mid-string, then move to End and append ":11010"
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.LeftArrow, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('.', ConsoleKey.OemPeriod, false, false, false));
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('3', ConsoleKey.D3, false, false, false));
+        var midCursorFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        Assert.Contains("[ tcp://1.2.3▏.4", midCursorFrame);
+        await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.End, false, false, false));
+        foreach (var ch in ":11010")
             await tui.HandleKeyAsync(new ConsoleKeyInfo(ch, ConsoleKey.A, false, false, false));
 
         // Navigate down to TCP Proxy Protocol (index 4) and toggle to KCP -> QUIC, then down to FEC (index 5) and toggle On
@@ -540,5 +550,51 @@ public sealed class EmcpTests
         Assert.Contains("--enable-quic-proxy", legacyFallback);
         Assert.DoesNotContain("--enable-udp-fec", legacyFallback);
         Assert.DoesNotContain("--enable-udp-fec-quic", legacyFallback);
+    }
+
+    [Fact]
+    public void EasyTierPeerUrls_DefaultPortsAndWsWss443Fallback_ExpandCorrectly()
+    {
+        // Bare host -> tcp default 11010
+        Assert.Equal(["tcp://public.easytier.top:11010"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("public.easytier.top"));
+
+        // Explicit scheme without port -> EasyTier default ports
+        Assert.Equal(["tcp://a.example.com:11010"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("tcp://a.example.com"));
+        Assert.Equal(["udp://a.example.com:11010"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("udp://a.example.com"));
+        Assert.Equal(["quic://a.example.com:11012"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("quic://a.example.com"));
+        Assert.Equal(["wg://a.example.com:11011"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("wg://a.example.com"));
+        Assert.Equal(["faketcp://a.example.com:11013"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("faketcp://a.example.com"));
+
+        // ws without port -> default 11011 AND 443 (preserving optional path)
+        Assert.Equal(["ws://relay.example.com:11011", "ws://relay.example.com:443"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("ws://relay.example.com"));
+        Assert.Equal(["ws://relay.example.com:11011/et", "ws://relay.example.com:443/et"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("ws://relay.example.com/et"));
+
+        // wss without port -> default 11012 AND 443
+        Assert.Equal(["wss://relay.example.com:11012", "wss://relay.example.com:443"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("wss://relay.example.com"));
+
+        // Explicit port -> keep as-is without adding 443
+        Assert.Equal(["ws://relay.example.com:8080"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("ws://relay.example.com:8080"));
+        Assert.Equal(["wss://relay.example.com:8443"],
+            Emcp.Net.StandaloneNetworkHost.ExpandPeerUrls("wss://relay.example.com:8443"));
+
+        // BuildEasyTierArgs passes both -p entries for portless ws://
+        var args = Emcp.Net.StandaloneNetworkHost.BuildEasyTierArgs(new Emcp.Net.EmcpNetworkConfig
+        {
+            Name = "net1",
+            Secret = "sec1",
+            PeerUrl = "ws://relay.example.com"
+        });
+        Assert.Contains("ws://relay.example.com:11011", args);
+        Assert.Contains("ws://relay.example.com:443", args);
     }
 }

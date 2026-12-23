@@ -43,6 +43,7 @@ public sealed class EmcpTui
 
     private List<FormField> _formFields = [];
     private int _formFieldIndex;
+    private int _formCursor;
 
     private sealed record FormField(
         string Label,
@@ -426,6 +427,7 @@ public sealed class EmcpTui
             new(T("URL or Command", "地址或命令"), "", T("http://127.0.0.1:8080/mcp  or  npx -y ...", "http://127.0.0.1:8080/mcp 或 npx -y ..."))
         ];
         _formFieldIndex = 0;
+        _formCursor = _formFields[0].Value.Length;
         _modal = ModalKind.AddMcp;
     }
 
@@ -457,6 +459,7 @@ public sealed class EmcpTui
                 ])
         ];
         _formFieldIndex = 0;
+        _formCursor = _formFields[0].Value.Length;
         _modal = ModalKind.ConnectNetwork;
     }
 
@@ -646,14 +649,17 @@ public sealed class EmcpTui
     private async Task HandleFormModalKeyAsync(ConsoleKeyInfo key, CancellationToken ct)
     {
         var cur = _formFields[_formFieldIndex];
+        _formCursor = Math.Clamp(_formCursor, 0, cur.Value.Length);
         switch (key.Key)
         {
             case ConsoleKey.Tab:
             case ConsoleKey.DownArrow:
                 _formFieldIndex = (_formFieldIndex + 1) % _formFields.Count;
+                _formCursor = _formFields[_formFieldIndex].Value.Length;
                 return;
             case ConsoleKey.UpArrow:
                 _formFieldIndex = (_formFieldIndex - 1 + _formFields.Count) % _formFields.Count;
+                _formCursor = _formFields[_formFieldIndex].Value.Length;
                 return;
             case ConsoleKey.LeftArrow:
                 if (cur.Options is { Count: > 0 } optsLeft)
@@ -661,6 +667,10 @@ public sealed class EmcpTui
                     int idx = FindOptionIndex(optsLeft, cur.Value);
                     int next = (idx - 1 + optsLeft.Count) % optsLeft.Count;
                     _formFields[_formFieldIndex] = cur with { Value = optsLeft[next].Value };
+                }
+                else if (_formCursor > 0)
+                {
+                    _formCursor--;
                 }
                 return;
             case ConsoleKey.RightArrow:
@@ -670,6 +680,16 @@ public sealed class EmcpTui
                     int next = (idx + 1) % optsRight.Count;
                     _formFields[_formFieldIndex] = cur with { Value = optsRight[next].Value };
                 }
+                else if (_formCursor < cur.Value.Length)
+                {
+                    _formCursor++;
+                }
+                return;
+            case ConsoleKey.Home:
+                if (cur.Options is null) _formCursor = 0;
+                return;
+            case ConsoleKey.End:
+                if (cur.Options is null) _formCursor = cur.Value.Length;
                 return;
             case ConsoleKey.Spacebar when cur.Options is { Count: > 0 }:
                 {
@@ -679,13 +699,23 @@ public sealed class EmcpTui
                     return;
                 }
             case ConsoleKey.Backspace:
-                if (cur.Options is null && cur.Value.Length > 0)
-                    _formFields[_formFieldIndex] = cur with { Value = cur.Value[..^1] };
+                if (cur.Options is null && _formCursor > 0)
+                {
+                    _formFields[_formFieldIndex] = cur with { Value = cur.Value.Remove(_formCursor - 1, 1) };
+                    _formCursor--;
+                }
+                return;
+            case ConsoleKey.Delete:
+                if (cur.Options is null && _formCursor < cur.Value.Length)
+                {
+                    _formFields[_formFieldIndex] = cur with { Value = cur.Value.Remove(_formCursor, 1) };
+                }
                 return;
             case ConsoleKey.Enter:
                 if (_formFieldIndex < _formFields.Count - 1)
                 {
                     _formFieldIndex++;
+                    _formCursor = _formFields[_formFieldIndex].Value.Length;
                     return;
                 }
                 await SubmitFormModalAsync(ct).ConfigureAwait(false);
@@ -693,7 +723,8 @@ public sealed class EmcpTui
             default:
                 if (cur.Options is null && !char.IsControl(key.KeyChar))
                 {
-                    _formFields[_formFieldIndex] = cur with { Value = cur.Value + key.KeyChar };
+                    _formFields[_formFieldIndex] = cur with { Value = cur.Value.Insert(_formCursor, key.KeyChar.ToString()) };
+                    _formCursor++;
                 }
                 return;
         }
@@ -1266,23 +1297,45 @@ public sealed class EmcpTui
                     if (innerW >= 2)
                         buf.WriteText(mx + 2 + innerW - 1, fy + 1, "]", boxStyle, 1);
 
+                    int contentW = Math.Max(1, innerW - 4);
                     string display;
                     if (f.Options is { Count: > 0 } opts)
                     {
                         var optLabel = opts[FindOptionIndex(opts, f.Value)].Label;
                         display = $"< {optLabel} >";
                     }
+                    else if (string.IsNullOrEmpty(f.Value))
+                    {
+                        display = active ? "▏" + f.Placeholder : f.Placeholder;
+                    }
+                    else if (active)
+                    {
+                        int caret = Math.Clamp(_formCursor, 0, f.Value.Length);
+                        display = FormatTextWithCaret(f.Value, caret, contentW);
+                    }
                     else
                     {
-                        display = string.IsNullOrEmpty(f.Value)
-                            ? (active ? "▏" + f.Placeholder : f.Placeholder)
-                            : (active ? f.Value + "▏" : f.Value);
+                        display = f.Value;
                     }
-                    int contentW = Math.Max(1, innerW - 4);
                     buf.WriteText(mx + 4, fy + 1, display, textStyle, contentW);
                 }
                 break;
         }
+    }
+
+    private static string FormatTextWithCaret(string text, int caret, int maxWidth)
+    {
+        var withCaret = text.Insert(caret, "▏");
+        if (ScreenBuffer.DisplayWidth(withCaret) <= maxWidth)
+            return withCaret;
+
+        // Scroll left edge so the caret stays visible within maxWidth
+        int start = 0;
+        while (start < caret && ScreenBuffer.DisplayWidth(withCaret[start..]) > maxWidth)
+        {
+            start++;
+        }
+        return withCaret[start..];
     }
 
     private static string FormatKind(ServiceKind kind) => kind switch

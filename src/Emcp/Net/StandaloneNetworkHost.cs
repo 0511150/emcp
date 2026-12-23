@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
+using EasyTierExt.HostCore.Configuration;
 using EasyTierExt.HostCore.Discovery;
 using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.PluginKit;
@@ -222,6 +223,13 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
 
     // ---------------- 独立启动 / 停止 easytier-core ----------------
 
+    public static IReadOnlyList<string> ExpandPeerUrls(string? rawPeerUrl)
+    {
+        if (string.IsNullOrWhiteSpace(rawPeerUrl)) return [];
+        var entries = rawPeerUrl.Split([',', '，', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return PeerAddresses.Expand(PeerAddresses.Tcp, entries);
+    }
+
     public static List<string> BuildEasyTierArgs(EmcpNetworkConfig config, bool includeFec = true)
     {
         var args = new List<string>
@@ -229,13 +237,10 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             "--network-name", config.Name,
             "--network-secret", config.Secret
         };
-        if (!string.IsNullOrWhiteSpace(config.PeerUrl))
+        foreach (var peer in ExpandPeerUrls(config.PeerUrl))
         {
-            foreach (var peer in config.PeerUrl.Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-            {
-                args.Add("-p");
-                args.Add(peer);
-            }
+            args.Add("-p");
+            args.Add(peer);
         }
         if (!string.IsNullOrWhiteSpace(config.StaticIpv4))
         {

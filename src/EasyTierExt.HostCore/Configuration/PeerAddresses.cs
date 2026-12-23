@@ -88,7 +88,7 @@ public static class PeerAddresses
                 continue;
             }
             Add($"{s}://{host}:{DefaultPort(s)}{path}");
-            if (s == Wss) Add($"{s}://{host}:{WssExtraPort}{path}");
+            if (s is Wss or Ws) Add($"{s}://{host}:{WssExtraPort}{path}");
         }
         return result;
     }
@@ -112,8 +112,8 @@ public static class PeerAddresses
                 continue;
             }
             bool defaultPort = p.Port == DefaultPort(scheme);
-            if (scheme == Wss && p.Port == WssExtraPort &&
-                parsed.Any(o => o.Scheme == Wss && o.Host == p.Host && o.Port == DefaultPort(Wss) && o.Path == p.Path))
+            if (scheme is Wss or Ws && p.Port == WssExtraPort &&
+                parsed.Any(o => o.Scheme == scheme && o.Host == p.Host && o.Port == DefaultPort(scheme) && o.Path == p.Path))
             {
                 continue; // 与默认端口合并显示
             }
