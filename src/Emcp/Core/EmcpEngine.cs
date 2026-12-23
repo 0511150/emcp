@@ -315,10 +315,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             while (await timer.WaitForNextTickAsync(_cts.Token).ConfigureAwait(false))
             {
                 tick++;
-                if (tick % 3 == 0)
-                {
-                    await RefreshRemotesAsync().ConfigureAwait(false);
-                }
+                _network.RefreshSnapshot();
+                await RefreshRemotesAsync().ConfigureAwait(false);
                 if (tick % 12 == 0)
                 {
                     _gateway.RecheckDirect();

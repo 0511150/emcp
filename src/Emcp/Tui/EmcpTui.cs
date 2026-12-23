@@ -292,13 +292,6 @@ public sealed class EmcpTui
                 await _engine.StopSavedNetworkAsync(netId).ConfigureAwait(false);
                 SetStatus(T("Stopped EasyTier network", "已停止 EasyTier 组网"));
             }
-            else if (act.Id == "refresh")
-            {
-                _engine.Network.RefreshSnapshot();
-                await _engine.SyncGatewayAsync().ConfigureAwait(false);
-                await _engine.RefreshRemotesAsync().ConfigureAwait(false);
-                SetStatus(T("Refreshed interfaces and peers", "已刷新虚拟网卡与对端设备"));
-            }
             return;
         }
 
@@ -354,7 +347,6 @@ public sealed class EmcpTui
         {
             list.Add(new("stop_net:" + m.Id, T($"■ Stop {m.Config.DisplayName}", $"■ 停止 {m.Config.DisplayName}")));
         }
-        list.Add(new("refresh", T("↻ Refresh Network & Peers", "↻ 刷新网络与对端")));
         return list;
     }
 
@@ -426,8 +418,6 @@ public sealed class EmcpTui
 
         if (_mountLocalRow is { Kind: ServiceKind.Http or ServiceKind.Stdio })
             rows.Add(("act", "probe", T("↻ Probe Tools Now", "↻ 立即检测工具"), false, false));
-
-        rows.Add(("act", "refresh", T("↻ Refresh All MCPs & Peers", "↻ 刷新全部 MCP 与对端"), false, false));
 
         if (_mountLocalRow is { Auto: false })
             rows.Add(("act", "delete", T("× Delete This Local MCP", "× 删除此本机 MCP"), false, false));
