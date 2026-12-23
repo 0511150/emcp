@@ -68,7 +68,7 @@ public abstract class JsonAppAdapter : IAppAdapter
     /// <summary>把定义转成本应用的配置项。</summary>
     protected abstract JsonObject Build(McpDefinition definition);
 
-    public IReadOnlyList<AppMcpEntry> Read()
+    public virtual IReadOnlyList<AppMcpEntry> Read()
     {
         var list = new List<AppMcpEntry>();
         if (Load() is not { } root || root[_containerKey] is not JsonObject container) return list;
@@ -77,7 +77,7 @@ public abstract class JsonAppAdapter : IAppAdapter
         return list;
     }
 
-    public void Upsert(string name, McpDefinition definition)
+    public virtual void Upsert(string name, McpDefinition definition)
     {
         if (definition.IsRemote && !SupportsRemote) throw new NotSupportedException(Tr($"{Name} 不支持 URL 形式的 MCP", $"{Name} doesn't support URL-based MCP servers"));
         var root = Load() ?? new JsonObject();
@@ -96,7 +96,7 @@ public abstract class JsonAppAdapter : IAppAdapter
     /// <summary>条目删除后。</summary>
     protected virtual void AfterRemove(string name) { }
 
-    public bool Remove(string name)
+    public virtual bool Remove(string name)
     {
         if (Load() is not { } root || root[_containerKey] is not JsonObject container || !container.Remove(name)) return false;
         Save(root);
@@ -104,7 +104,7 @@ public abstract class JsonAppAdapter : IAppAdapter
         return true;
     }
 
-    private JsonObject? Load()
+    protected JsonObject? Load()
     {
         if (!File.Exists(ConfigPath)) return null;
         var text = File.ReadAllText(ConfigPath);
@@ -120,7 +120,7 @@ public abstract class JsonAppAdapter : IAppAdapter
         throw new InvalidDataException(Tr($"{Name} 的配置文件顶层不是对象：{ConfigPath}", $"The top level of the {Name} config file is not an object: {ConfigPath}"));
     }
 
-    private void Save(JsonObject root) => AppFiles.WriteAtomic(ConfigPath, root.ToJsonString(WriteOptions) + "\n");
+    protected void Save(JsonObject root) => AppFiles.WriteAtomic(ConfigPath, root.ToJsonString(WriteOptions) + "\n");
 
     // ---- 读写辅助 ----
 

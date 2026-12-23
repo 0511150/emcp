@@ -22,6 +22,9 @@ public sealed class EmcpSettings
     public int ClaudeGatewayPort { get; set; }
     public Dictionary<string, McpDefinition> ClaudeBackends { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, DateTimeOffset> ClaudeBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> ExtraGatewayPorts { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, McpDefinition>> ExtraGatewayBackends { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, Dictionary<string, DateTimeOffset>> ExtraGatewayBackendTimestamps { get; set; } = new(StringComparer.Ordinal);
     public List<string> UntrustedNetworks { get; set; } = [];
     public List<EmcpNetworkConfig> SavedNetworks { get; set; } = [];
     public string? CustomHostname { get; set; }
@@ -39,6 +42,15 @@ public sealed class EmcpSettings
             ? new(StringComparer.Ordinal)
             : new Dictionary<string, DateTimeOffset>(ClaudeBackendTimestamps, StringComparer.Ordinal);
         if (ClaudeGatewayPort is < 1024 or > 65535) ClaudeGatewayPort = 0;
+        ExtraGatewayPorts = ExtraGatewayPorts is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, int>(ExtraGatewayPorts, StringComparer.Ordinal);
+        ExtraGatewayBackends = ExtraGatewayBackends is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, Dictionary<string, McpDefinition>>(ExtraGatewayBackends, StringComparer.Ordinal);
+        ExtraGatewayBackendTimestamps = ExtraGatewayBackendTimestamps is null
+            ? new(StringComparer.Ordinal)
+            : new Dictionary<string, Dictionary<string, DateTimeOffset>>(ExtraGatewayBackendTimestamps, StringComparer.Ordinal);
         UntrustedNetworks ??= [];
         SavedNetworks ??= [];
     }
@@ -109,9 +121,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private readonly object _lock = new();
     private readonly SemaphoreSlim _syncGate = new(1, 1);
     private readonly SemaphoreSlim _probeGate = new(3, 3);
-    private readonly object _claudeConfigLock = new();
-    private readonly object _codexConfigLock = new();
-    private readonly object _agyConfigLock = new();
+    private readonly ConcurrentDictionary<string, object> _appConfigLocks = new(StringComparer.Ordinal);
+    private object ConfigLockFor(string appId) => _appConfigLocks.GetOrAdd(appId, _ => new object());
 
     private readonly string _dataDir;
     private readonly AppEnvironment _env;
@@ -125,7 +136,21 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     private readonly AntigravityMcpGateway _claudeGateway = new("claude", compatTools: false);
     private readonly AntigravityMcpGateway _codexGateway = new("codex", compatTools: true);
+    private readonly AntigravityMcpGateway _kimiGateway = new("kimi", compatTools: true);
+    private readonly AntigravityMcpGateway _grokGateway = new("grok", compatTools: true);
+    private readonly AntigravityMcpGateway _deepseekGateway = new("deepseek", compatTools: true);
     private readonly AntigravityMcpGateway _antigravityGateway = new("antigravity", compatTools: false);
+
+    private IEnumerable<(string AppId, AntigravityMcpGateway Gateway)> ActiveGateways =>
+    [
+        ("claude", _claudeGateway),
+        ("codex", _codexGateway),
+        ("kimi", _kimiGateway),
+        ("grok", _grokGateway),
+        ("deepseek", _deepseekGateway)
+    ];
+
+    private static readonly string[] NativeHotReloadAppIds = ["antigravity", "opencode", "minimax"];
 
     private readonly Dictionary<string, (IReadOnlyList<AppMcpEntry> Entries, string? Error, bool Installed)> _apps = new(StringComparer.Ordinal);
     private readonly Dictionary<string, RemotePeerState> _remotes = new(StringComparer.Ordinal);
@@ -385,11 +410,20 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
 
     private void InitializeLocalMcpGateways()
     {
-        _claudeGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("claude", pruned);
-        _codexGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("codex", pruned);
-
-        InitSingleGateway("claude", _claudeGateway, _settings.ClaudeBackends, _settings.ClaudeBackendTimestamps, _settings.ClaudeGatewayPort);
-        InitSingleGateway("codex", _codexGateway, _settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps, _settings.Core.CodexGatewayPort);
+        foreach (var (appId, gw) in ActiveGateways)
+        {
+            var id = appId;
+            gw.BackendsPruned += pruned => OnGatewayBackendsPruned(id, pruned);
+            Dictionary<string, McpDefinition> backends;
+            Dictionary<string, DateTimeOffset> timestamps;
+            int preferredPort;
+            lock (_lock)
+            {
+                (backends, timestamps) = GatewayStorageLocked(id);
+                preferredPort = GatewayPortLocked(id);
+            }
+            InitSingleGateway(id, gw, backends, timestamps, preferredPort);
+        }
     }
 
     private void InitSingleGateway(
@@ -444,18 +478,33 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         }
     }
 
-    private (Dictionary<string, McpDefinition> Backends, Dictionary<string, DateTimeOffset> Timestamps) GatewayStorageLocked(string appId) =>
-        appId switch
-        {
-            "claude" => (_settings.ClaudeBackends, _settings.ClaudeBackendTimestamps),
-            "codex" => (_settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps),
-            _ => (_settings.Core.AntigravityBackends, _settings.Core.AntigravityBackendTimestamps)
-        };
+    private (Dictionary<string, McpDefinition> Backends, Dictionary<string, DateTimeOffset> Timestamps) GatewayStorageLocked(string appId)
+    {
+        if (appId == "claude") return (_settings.ClaudeBackends, _settings.ClaudeBackendTimestamps);
+        if (appId == "codex") return (_settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps);
+        if (appId == "antigravity") return (_settings.Core.AntigravityBackends, _settings.Core.AntigravityBackendTimestamps);
+        if (!_settings.ExtraGatewayBackends.TryGetValue(appId, out var b))
+            _settings.ExtraGatewayBackends[appId] = b = new Dictionary<string, McpDefinition>(StringComparer.Ordinal);
+        if (!_settings.ExtraGatewayBackendTimestamps.TryGetValue(appId, out var t))
+            _settings.ExtraGatewayBackendTimestamps[appId] = t = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        return (b, t);
+    }
+
+    private int GatewayPortLocked(string appId) => appId switch
+    {
+        "claude" => _settings.ClaudeGatewayPort,
+        "codex" => _settings.Core.CodexGatewayPort,
+        "antigravity" => _settings.Core.AntigravityGatewayPort,
+        _ => _settings.ExtraGatewayPorts.TryGetValue(appId, out var p) ? p : 0
+    };
 
     private AntigravityMcpGateway? GatewayFor(string appId) => appId switch
     {
         "claude" => _claudeGateway,
         "codex" => _codexGateway,
+        "kimi" => _kimiGateway,
+        "grok" => _grokGateway,
+        "deepseek" => _deepseekGateway,
         _ => null
     };
 
@@ -466,15 +515,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         int minGwPort = Math.Max(CatalogProtocol.DefaultFirstServicePort + 1, _settings.Core.PortStart + 1);
         if (preferredPort <= 0)
         {
-            lock (_lock)
-            {
-                preferredPort = appId switch
-                {
-                    "claude" => _settings.ClaudeGatewayPort,
-                    "codex" => _settings.Core.CodexGatewayPort,
-                    _ => 0
-                };
-            }
+            lock (_lock) preferredPort = GatewayPortLocked(appId);
         }
         if (preferredPort < minGwPort || preferredPort > _settings.Core.PortEnd)
             preferredPort = 0;
@@ -487,8 +528,11 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                 if (p < minGwPort || p > _settings.Core.PortEnd) return false;
                 if (p == CatalogProtocol.Port || p == CatalogProtocol.DefaultFirstServicePort) return false;
                 if (_settings.Core.Services.Any(s => s.Port == p)) return false;
-                if (appId != "claude" && (p == _claudeGateway.Port || p == _settings.ClaudeGatewayPort)) return false;
-                if (appId != "codex" && (p == _codexGateway.Port || p == _settings.Core.CodexGatewayPort)) return false;
+                foreach (var (otherId, otherGw) in ActiveGateways)
+                {
+                    if (otherId == appId) continue;
+                    if (p == otherGw.Port || p == GatewayPortLocked(otherId)) return false;
+                }
                 return true;
             }
         });
@@ -511,6 +555,14 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                     _settings.Core.AntigravityGatewayPort = gw.Port;
                     portChanged = true;
                     break;
+                default:
+                    if (appId is not ("claude" or "codex" or "antigravity")
+                        && (!_settings.ExtraGatewayPorts.TryGetValue(appId, out var cur) || cur != gw.Port))
+                    {
+                        _settings.ExtraGatewayPorts[appId] = gw.Port;
+                        portChanged = true;
+                    }
+                    break;
             }
         }
         if (portChanged) SaveSettings();
@@ -518,54 +570,67 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         return true;
     }
 
+    private static void RegisterGenericGateway(IAppAdapter adapter, string url)
+    {
+        try { adapter.Remove(AntigravityMcpGateway.LegacyServerName); } catch (InvalidDataException) { }
+        try
+        {
+            if (adapter.Read().FirstOrDefault(e => e.Name == AntigravityMcpGateway.ServerName) is { Definition.IsRemote: true } existing
+                && string.Equals(existing.Definition.Url, url, StringComparison.Ordinal))
+            {
+                return;
+            }
+        }
+        catch (InvalidDataException)
+        {
+        }
+        adapter.Upsert(AntigravityMcpGateway.ServerName, McpDefinition.ForUrl(url));
+    }
+
     public async Task<int> EnsureInstalledGatewaysRegisteredAsync()
     {
         int count = 0;
         await Task.Run(() =>
         {
-            if (_adapters.FirstOrDefault(a => a.Id == "claude") is { } claude && claude.IsInstalled())
+            foreach (var (appId, gw) in ActiveGateways)
             {
-                if (EnsureGatewayStarted("claude"))
+                var adapter = _adapters.FirstOrDefault(a => a.Id == appId);
+                if (adapter is null || !adapter.IsInstalled()) continue;
+                if (!EnsureGatewayStarted(appId)) continue;
+                lock (ConfigLockFor(appId))
                 {
-                    lock (_claudeConfigLock)
-                    {
-                        CliAppAdapters.EnsureClaudeGatewayRegistered(claude, _env, AntigravityMcpGateway.ServerName, _claudeGateway.Url);
-                    }
-                    ReloadApp("claude");
-                    count++;
+                    if (appId == "claude")
+                        CliAppAdapters.EnsureClaudeGatewayRegistered(adapter, _env, AntigravityMcpGateway.ServerName, gw.Url);
+                    else if (adapter is CodexAdapter codex)
+                        codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, gw.Url);
+                    else
+                        RegisterGenericGateway(adapter, gw.Url);
                 }
+                ReloadApp(appId);
+                count++;
             }
-            if (_adapters.OfType<CodexAdapter>().FirstOrDefault() is { } codex && codex.IsInstalled())
+
+            // 原生支持配置文件热加载的 CLI（Antigravity / OpenCode / MiniMax Code）不需要网关；清理历史残留
+            foreach (var nativeId in NativeHotReloadAppIds)
             {
-                if (EnsureGatewayStarted("codex"))
-                {
-                    lock (_codexConfigLock)
-                    {
-                        codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _codexGateway.Url);
-                    }
-                    ReloadApp("codex");
-                    count++;
-                }
-            }
-            if (_adapters.OfType<AntigravityAdapter>().FirstOrDefault() is { } agy && agy.IsInstalled())
-            {
-                // Antigravity 原生监听 mcp_config.json 热加载，无需 use-unlisted-tools-here 网关；清理历史残留
-                lock (_agyConfigLock)
+                var adapter = _adapters.FirstOrDefault(a => a.Id == nativeId);
+                if (adapter is null || !adapter.IsInstalled()) continue;
+                lock (ConfigLockFor(nativeId))
                 {
                     try
                     {
-                        var entries = agy.Read();
+                        var entries = adapter.Read();
                         if (entries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name)))
                         {
-                            agy.Remove(AntigravityMcpGateway.ServerName);
-                            agy.Remove(AntigravityMcpGateway.LegacyServerName);
+                            adapter.Remove(AntigravityMcpGateway.ServerName);
+                            adapter.Remove(AntigravityMcpGateway.LegacyServerName);
                         }
                     }
                     catch
                     {
                     }
                 }
-                ReloadApp("antigravity");
+                ReloadApp(nativeId);
             }
         }, _cts.Token).ConfigureAwait(false);
 
@@ -583,7 +648,10 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         var specs = new (string Id, string Name, AntigravityMcpGateway Gw)[]
         {
             ("claude", "Claude Code CLI", _claudeGateway),
-            ("codex", "Codex CLI", _codexGateway)
+            ("codex", "Codex CLI", _codexGateway),
+            ("kimi", "Kimi Code CLI", _kimiGateway),
+            ("grok", "Grok Build CLI", _grokGateway),
+            ("deepseek", "DeepSeek Harness", _deepseekGateway)
         };
 
         foreach (var (id, name, gw) in specs)
@@ -710,8 +778,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                 if (!EnsureGatewayStarted(appId))
                     return (false, $"Failed to start local hot-reload gateway for {adapter.Name}");
 
-                var cfgLock = appId == "claude" ? _claudeConfigLock : appId == "codex" ? _codexConfigLock : _agyConfigLock;
-                lock (cfgLock)
+                lock (ConfigLockFor(appId))
                 {
                     if (!AntigravityMcpGateway.IsGatewayServerName(entryName))
                         adapter.Upsert(entryName, written);
@@ -720,8 +787,8 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                         CliAppAdapters.EnsureClaudeGatewayRegistered(adapter, _env, AntigravityMcpGateway.ServerName, gw.Url);
                     else if (adapter is CodexAdapter codex)
                         codex.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, gw.Url);
-                    else if (adapter is AntigravityAdapter agy)
-                        agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, gw.Url);
+                    else
+                        RegisterGenericGateway(adapter, gw.Url);
                 }
 
                 var addedAt = gw.UpsertBackend(entryName, written);
@@ -789,8 +856,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             if (gw is not null)
             {
                 gw.RemoveBackend(entryName);
-                var cfgLock = appId == "claude" ? _claudeConfigLock : appId == "codex" ? _codexConfigLock : _agyConfigLock;
-                lock (cfgLock)
+                lock (ConfigLockFor(appId))
                 {
                     try { adapter.Remove(entryName); } catch (InvalidDataException) { }
                 }
@@ -1022,9 +1088,15 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         return changed;
     }
 
-    private bool IsGatewayPortLocked(int port) =>
-        port > 0 && (port == _claudeGateway.Port || port == _settings.ClaudeGatewayPort
-            || port == _codexGateway.Port || port == _settings.Core.CodexGatewayPort);
+    private bool IsGatewayPortLocked(int port)
+    {
+        if (port <= 0) return false;
+        foreach (var (appId, gw) in ActiveGateways)
+        {
+            if (port == gw.Port || port == GatewayPortLocked(appId)) return true;
+        }
+        return false;
+    }
 
     private int AllocatePortLocked(string? exceptServiceId = null)
     {
@@ -1692,7 +1764,9 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         var codexAdapter = _adapters.OfType<CodexAdapter>().FirstOrDefault();
         bool codexSock = codexAdapter is not null && File.Exists(codexAdapter.ControlSocketPath);
         AddGatewayInfo(list, "codex", "Codex CLI / App", "compat meta-tools + list_changed + control socket + config.toml", _codexGateway, codexSock);
-        AddGatewayInfo(list, "antigravity", "Antigravity CLI", "native notifications/tools/list_changed + mcp_config.json", _antigravityGateway, false);
+        AddGatewayInfo(list, "kimi", "Kimi Code CLI", "compat meta-tools + ~/.kimi-code/mcp.json", _kimiGateway, false);
+        AddGatewayInfo(list, "grok", "Grok Build CLI", "compat meta-tools + ~/.grok/config.toml", _grokGateway, false);
+        AddGatewayInfo(list, "deepseek", "DeepSeek Harness", "compat meta-tools + ~/.dsh/cordis.patch.yml", _deepseekGateway, false);
         return list;
     }
 
@@ -1746,6 +1820,9 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         }
         await _claudeGateway.DisposeAsync().ConfigureAwait(false);
         await _codexGateway.DisposeAsync().ConfigureAwait(false);
+        await _kimiGateway.DisposeAsync().ConfigureAwait(false);
+        await _grokGateway.DisposeAsync().ConfigureAwait(false);
+        await _deepseekGateway.DisposeAsync().ConfigureAwait(false);
         await _antigravityGateway.DisposeAsync().ConfigureAwait(false);
         await _gateway.DisposeAsync().ConfigureAwait(false);
         await _network.DisposeAsync().ConfigureAwait(false);

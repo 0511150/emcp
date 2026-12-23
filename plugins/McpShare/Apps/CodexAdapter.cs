@@ -192,7 +192,10 @@ internal sealed class CodexAdapter : TomlAppAdapter
 internal sealed class GrokBuildAdapter(AppEnvironment env)
     : TomlAppAdapter("grok", "Grok Build", env.GrokHome ?? Path.Combine(env.Home, ".grok"), headersKey: "headers", codexExtras: false)
 {
-    public override bool IsInstalled() => base.IsInstalled() || McpShare.Mcp.ProcessLauncher.Resolve("grok") is not null;
+    public override bool IsInstalled() =>
+        base.IsInstalled()
+        || McpShare.Mcp.ProcessLauncher.Resolve("grok") is not null
+        || File.Exists(Path.Combine(env.Home, ".grok", "bin", "grok"));
 }
 
 /// <summary>TOML 配置（<c>config.toml</c>）里的 <c>[mcp_servers.&lt;name&gt;]</c> 表：Codex 与 Grok Build。</summary>

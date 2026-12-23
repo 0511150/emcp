@@ -212,7 +212,10 @@ internal sealed class AntigravityAdapter(AppEnvironment env)
 internal sealed class KimiCodeAdapter(AppEnvironment env)
     : JsonAppAdapter("kimi", "Kimi Code", Path.Combine(env.KimiCodeHome ?? Path.Combine(env.Home, ".kimi-code"), "mcp.json"), "mcpServers")
 {
-    public override bool IsInstalled() => base.IsInstalled() || McpShare.Mcp.ProcessLauncher.Resolve("kimi") is not null;
+    public override bool IsInstalled() =>
+        base.IsInstalled()
+        || McpShare.Mcp.ProcessLauncher.Resolve("kimi") is not null
+        || File.Exists(Path.Combine(env.Home, ".kimi-code", "bin", "kimi"));
 
     protected override McpDefinition? Parse(JsonObject o) =>
         ParseStdio(o) ?? ParseRemote(o, "url", Str(o, "transport") == "sse" ? McpTransport.Sse : McpTransport.Http);
@@ -234,7 +237,10 @@ internal sealed class KimiCodeAdapter(AppEnvironment env)
 internal sealed class MiniMaxCodeAdapter(AppEnvironment env)
     : JsonAppAdapter("minimax", "MiniMax Code", Path.Combine(env.MiniMaxDataDir ?? Path.Combine(env.Home, ".minimax"), "mcp.json"), "mcpServers")
 {
-    public override bool IsInstalled() => base.IsInstalled() || McpShare.Mcp.ProcessLauncher.Resolve("mcode") is not null;
+    public override bool IsInstalled() =>
+        base.IsInstalled()
+        || McpShare.Mcp.ProcessLauncher.Resolve("mcode") is not null
+        || File.Exists(Path.Combine(env.Home, ".minimax-code", "bin", "mcode"));
 
     protected override McpDefinition? Parse(JsonObject o)
     {
@@ -253,9 +259,78 @@ internal sealed class MiniMaxCodeAdapter(AppEnvironment env)
     }
 }
 
+/// <summary>
+/// OpenCode：v2 起全局配置 ~/.config/opencode/opencode.json 使用 mcp.servers.&lt;name&gt;，
+/// 同时兼容读取旧版顶层 mcp.&lt;name&gt;；OpenCode v2 原生监听 opencode.json 热加载，无需网关。
+/// </summary>
 internal sealed class OpenCodeAdapter(AppEnvironment env)
     : JsonAppAdapter("opencode", "OpenCode", Path.Combine(env.XdgConfig, "opencode", "opencode.json"), "mcp")
 {
+    private readonly AppEnvironment _env = env;
+
+    public override bool IsInstalled() =>
+        base.IsInstalled()
+        || McpShare.Mcp.ProcessLauncher.Resolve("opencode") is not null
+        || File.Exists(Path.Combine(_env.Home, ".opencode", "bin", "opencode"));
+
+    public override IReadOnlyList<AppMcpEntry> Read()
+    {
+        var list = new List<AppMcpEntry>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (Load() is not { } root || root["mcp"] is not JsonObject mcp) return list;
+
+        if (mcp["servers"] is JsonObject servers)
+        {
+            foreach (var (name, node) in servers)
+            {
+                if (node is JsonObject o && !IsDisabled(o) && Parse(o) is { } def && seen.Add(name))
+                    list.Add(new AppMcpEntry(Id, name, def));
+            }
+        }
+        foreach (var (name, node) in mcp)
+        {
+            if (name == "servers") continue;
+            if (node is JsonObject o && !IsDisabled(o) && Parse(o) is { } def && seen.Add(name))
+                list.Add(new AppMcpEntry(Id, name, def));
+        }
+        return list;
+    }
+
+    public override void Upsert(string name, McpDefinition definition)
+    {
+        var root = Load() ?? new JsonObject();
+        JsonObject mcp;
+        if (root["mcp"] is JsonObject existingMcp) mcp = existingMcp;
+        else if (root["mcp"] is null) { mcp = new JsonObject(); root["mcp"] = mcp; }
+        else throw new InvalidDataException($"\"mcp\" in the {Name} config file is not an object: {ConfigPath}");
+
+        JsonObject servers;
+        if (mcp["servers"] is JsonObject existingServers) servers = existingServers;
+        else if (mcp["servers"] is null) { servers = new JsonObject(); mcp["servers"] = servers; }
+        else throw new InvalidDataException($"\"mcp.servers\" in the {Name} config file is not an object: {ConfigPath}");
+
+        servers[name] = Build(definition);
+        if (name != "servers") mcp.Remove(name);
+        Save(root);
+        AfterUpsert(name);
+    }
+
+    public override bool Remove(string name)
+    {
+        if (Load() is not { } root || root["mcp"] is not JsonObject mcp) return false;
+        bool removed = false;
+        if (mcp["servers"] is JsonObject servers) removed |= servers.Remove(name);
+        if (name != "servers") removed |= mcp.Remove(name);
+        if (!removed) return false;
+        Save(root);
+        AfterRemove(name);
+        return true;
+    }
+
+    private static bool IsDisabled(JsonObject o) =>
+        (o["disabled"] is JsonValue dv && dv.TryGetValue<bool>(out var dis) && dis)
+        || (o["enabled"] is JsonValue ev && ev.TryGetValue<bool>(out var en) && !en);
+
     protected override McpDefinition? Parse(JsonObject o)
     {
         if (Str(o, "type") == "remote" || (o["command"] is null && Str(o, "url") is not null))
@@ -281,7 +356,6 @@ internal sealed class OpenCodeAdapter(AppEnvironment env)
             o["command"] = ToArray(new[] { d.Command ?? string.Empty }.Concat(d.Args));
             if (d.Env.Count > 0) o["environment"] = ToObject(d.Env);
         }
-        o["enabled"] = true;
         return o;
     }
 }

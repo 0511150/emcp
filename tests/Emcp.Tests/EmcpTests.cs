@@ -115,8 +115,9 @@ public sealed class EmcpTests
         Assert.NotEqual(engine.ClaudeGateway.Port, engine.CodexGateway.Port);
 
         var results = await engine.TestHotReloadGatewaysAsync();
-        Assert.Equal(2, results.Count);
-        Assert.All(results, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
+        Assert.Equal(5, results.Count);
+        var started = results.Where(r => r.AppId is "claude" or "codex").ToList();
+        Assert.All(started, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
 
         // 仅原生不支持热加载的 Codex 启用 compatTools (3 个元工具)；Claude 使用原生 list_changed (0 个元工具)
         Assert.Equal(0, results.Single(r => r.AppId == "claude").ToolCount);
@@ -831,5 +832,89 @@ public sealed class EmcpTests
         Assert.DoesNotContain("peers", lines[2]);
         Assert.Contains("Activity Log", lines[10]);
         EmcpLang.SetLanguage(null);
+    }
+
+    [Fact]
+    public void OpenCodeAdapter_ReadsLegacyAndWritesV2Servers()
+    {
+        using var tmp = new TempDir("opencode-v2");
+        var env = MakeTempEnv(tmp.Path);
+        var ocDir = Path.Combine(env.XdgConfig, "opencode");
+        Directory.CreateDirectory(ocDir);
+        var cfgPath = Path.Combine(ocDir, "opencode.json");
+        File.WriteAllText(cfgPath, """
+        {
+          "mcp": {
+            "legacy-srv": { "type": "remote", "url": "http://127.0.0.1:65010/mcp", "enabled": true },
+            "servers": {
+              "v2-srv": { "type": "remote", "url": "http://127.0.0.1:65011/mcp" },
+              "disabled-srv": { "type": "remote", "url": "http://127.0.0.1:65012/mcp", "disabled": true }
+            }
+          }
+        }
+        """);
+
+        var adapter = AppAdapters.CreateAll(env).Single(a => a.Id == "opencode");
+        var read1 = adapter.Read();
+        Assert.Equal(2, read1.Count);
+        Assert.Contains(read1, e => e.Name == "v2-srv" && e.Definition.Url == "http://127.0.0.1:65011/mcp");
+        Assert.Contains(read1, e => e.Name == "legacy-srv" && e.Definition.Url == "http://127.0.0.1:65010/mcp");
+
+        // Upsert writes to mcp.servers.<name> and cleans up legacy duplicate
+        adapter.Upsert("legacy-srv", McpDefinition.ForUrl("http://127.0.0.1:65020/mcp"));
+        var json = File.ReadAllText(cfgPath);
+        Assert.Contains("\"servers\"", json);
+        Assert.Contains("65020", json);
+        var read2 = adapter.Read();
+        Assert.Single(read2, e => e.Name == "legacy-srv" && e.Definition.Url == "http://127.0.0.1:65020/mcp");
+
+        // Remove cleans up from mcp.servers
+        Assert.True(adapter.Remove("legacy-srv"));
+        Assert.DoesNotContain(adapter.Read(), e => e.Name == "legacy-srv");
+    }
+
+    [Fact]
+    public async Task HotReloadGateways_AssignedStrictlyForNonNativeClisOn65002Plus()
+    {
+        using var tmp = new TempDir("gateways-extra");
+        var env = MakeTempEnv(tmp.Path);
+        var dataDir = Path.Combine(tmp.Path, "data");
+        Directory.CreateDirectory(Path.Combine(env.Home, ".kimi-code"));
+        Directory.CreateDirectory(Path.Combine(env.Home, ".grok"));
+        Directory.CreateDirectory(Path.Combine(env.Home, ".dsh"));
+        Directory.CreateDirectory(Path.Combine(env.Home, ".minimax"));
+        Directory.CreateDirectory(Path.Combine(env.XdgConfig, "opencode"));
+
+        await using var engine = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false);
+        var summaries = engine.GetAppSummaries().ToDictionary(a => a.Id);
+
+        // Native config hot-reload CLIs MUST NOT have a gateway
+        Assert.False(summaries["antigravity"].HasHotReloadGateway);
+        Assert.False(summaries["opencode"].HasHotReloadGateway);
+        Assert.False(summaries["minimax"].HasHotReloadGateway);
+
+        // Non-native CLIs MUST have a hot-reload gateway
+        Assert.True(summaries["claude"].HasHotReloadGateway);
+        Assert.True(summaries["codex"].HasHotReloadGateway);
+        Assert.True(summaries["kimi"].HasHotReloadGateway);
+        Assert.True(summaries["grok"].HasHotReloadGateway);
+        Assert.True(summaries["deepseek"].HasHotReloadGateway);
+
+        // Starting gateways allocates strictly in 65002..65535 with no collisions
+        Assert.True(engine.EnsureGatewayStarted("kimi"));
+        Assert.True(engine.EnsureGatewayStarted("grok"));
+        Assert.True(engine.EnsureGatewayStarted("deepseek"));
+        Assert.False(engine.EnsureGatewayStarted("opencode"));
+        Assert.False(engine.EnsureGatewayStarted("minimax"));
+
+        var gws = engine.GetGatewayInfos().Where(g => g.AppId is "kimi" or "grok" or "deepseek").ToList();
+        Assert.Equal(3, gws.Count);
+        Assert.All(gws, g =>
+        {
+            Assert.True(g.Listening);
+            Assert.True(g.SupportsCompatTools);
+            Assert.InRange(g.Port, 65002, 65535);
+        });
+        Assert.Equal(3, gws.Select(g => g.Port).Distinct().Count());
     }
 }
