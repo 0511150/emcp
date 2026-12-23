@@ -320,7 +320,7 @@ public sealed class EmcpTui
                     break;
                 case "cli_mode":
                     var mode = _engine.CycleCliDisplayMode();
-                    SetStatus(T($"Show CLI tools in MCP list: {FormatCliMode(mode)}", $"命令行工具显示：{FormatCliMode(mode)}"));
+                    SetStatus(T($"Show CLI tools in MCP list: {FormatCliMode(mode)}", $"CLI 显示：{FormatCliMode(mode)}"));
                     break;
                 case "lang":
                     _engine.SetLanguage(EmcpLang.IsZh ? "en" : "zh");
@@ -370,7 +370,7 @@ public sealed class EmcpTui
         return
         [
             updateOrRestart,
-            new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
+            new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"CLI 显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("lang", T("Language: English", "界面语言：简体中文")),
             new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
         ];
