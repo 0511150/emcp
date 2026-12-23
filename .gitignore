@@ -17,3 +17,5 @@ publish/
 .DS_Store
 Thumbs.db
 *.log
+
+dist-*/
