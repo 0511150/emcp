@@ -1128,7 +1128,8 @@ public sealed class EmcpTui
 
     private void DrawNetworkAndSystemView(ScreenBuffer buf, int y, int h)
     {
-        int topH = Math.Clamp((int)(h * 0.56), 9, Math.Max(9, h - 5));
+        // 上下面板高度比 1:3
+        int topH = Math.Clamp(h / 4, 6, Math.Max(6, h - 6));
         int logY = y + topH;
         int logH = Math.Max(4, h - topH);
 
@@ -1140,9 +1141,8 @@ public sealed class EmcpTui
 
         // Top-Left: Network
         var netActions = BuildNetworkActions();
-        var remotes = _engine.GetRemoteDevices();
         buf.DrawBox(0, y, leftW, topH, netFocused ? CellStyle.Cyan : CellStyle.Dim, CellStyle.Default,
-            T($"Network · {remotes.Count(d => d.Online)} peers", $"组网 · {remotes.Count(d => d.Online)} 台在线"));
+            T("Network", "组网"));
         int nrow = y + 1;
         int lw = leftW - 4;
         for (int i = 0; i < netActions.Count && nrow < y + topH - 1; i++)
@@ -1152,17 +1152,6 @@ public sealed class EmcpTui
             var a = netActions[i];
             var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldCyan : CellStyle.Default;
             buf.WriteText(2, nrow++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
-        }
-        if (remotes.Count > 0 && nrow + 1 < y + topH - 1)
-        {
-            nrow++;
-            foreach (var d in remotes)
-            {
-                if (nrow >= y + topH - 1) break;
-                var dot = d.Online ? "●" : "○";
-                buf.WriteText(3, nrow++, T($"{dot} {d.Name,-14} {d.Ip,-15} {d.Services.Count} svc",
-                    $"{dot} {d.Name,-14} {d.Ip,-15} {d.Services.Count} 项"), d.Online ? CellStyle.Green : CellStyle.Dim, lw - 1);
-            }
         }
 
         // Top-Right: System

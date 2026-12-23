@@ -63,6 +63,15 @@ public sealed class EmcpNetworkConfig
         };
 }
 
+public sealed class DetachedCoreRecord
+{
+    public string Id { get; set; } = string.Empty;
+    public int Pid { get; set; }
+    public bool UseSudo { get; set; }
+    public string LogPath { get; set; } = string.Empty;
+    public EmcpNetworkConfig Config { get; set; } = new();
+}
+
 /// <summary>
 /// 独立网络宿主：让 emcp 脱离 EasyTier-With-Extension 桌面主程序也能独立运行，
 /// 同时复用 <see cref="PortGateway"/>（TCP/UDP 65000）与 <see cref="DiscoveryService"/>（<c>host.discovery</c>），
@@ -73,6 +82,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     private readonly object _lock = new();
     private readonly int _gatewayPort;
     private readonly bool _enableNetworkServices;
+    private readonly string? _dataDir;
     private readonly Action<string> _log;
     private readonly PortGateway _portGateway;
     private readonly DiscoveryService _discovery;
@@ -93,11 +103,13 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     public StandaloneNetworkHost(
         Action<string>? log = null,
         int gatewayPort = PortGatewayProtocol.Port,
-        bool enableNetworkServices = true)
+        bool enableNetworkServices = true,
+        string? dataDirectory = null)
     {
         _log = log ?? (_ => { });
         _gatewayPort = gatewayPort;
         _enableNetworkServices = enableNetworkServices;
+        _dataDir = string.IsNullOrWhiteSpace(dataDirectory) ? null : dataDirectory;
         _portGateway = new PortGateway(GetNetworksSnapshot, gatewayPort)
         {
             Log = msg => _log($"[gateway] {msg}")
@@ -168,12 +180,140 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     {
         if (_started) return;
         _started = true;
+        AdoptDetachedNetworks();
         RefreshSnapshot();
         if (_enableNetworkServices)
         {
             _portGateway.Start();
             _discovery.Start();
             _pollTask = Task.Run(PollLoopAsync);
+        }
+    }
+
+    public bool IsManagedNetworkRunning(string id)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return false;
+        if (!_managedCores.TryGetValue(id, out var m)) return false;
+        if (!m.HasExited) return true;
+        _managedCores.TryRemove(id, out _);
+        DeleteDetachedCoreRecord(id);
+        return false;
+    }
+
+    /// <summary>
+    /// 启动时自动接管已在后台独立运行的 easytier-core 进程，避免重启 emcp 时重连网络。
+    /// </summary>
+    public int AdoptDetachedNetworks(Func<int, bool>? pidAliveProbe = null)
+    {
+        var dir = CoresDir;
+        if (dir is null || !Directory.Exists(dir)) return 0;
+        var probe = pidAliveProbe ?? IsEasyTierPidAlive;
+        int adopted = 0;
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+        {
+            try
+            {
+                var rec = JsonSerializer.Deserialize<DetachedCoreRecord>(File.ReadAllText(file));
+                if (rec is null || string.IsNullOrWhiteSpace(rec.Id) || rec.Pid <= 0)
+                {
+                    TryDeleteFile(file);
+                    continue;
+                }
+                if (probe(rec.Pid))
+                {
+                    _managedCores[rec.Id] = ManagedCoreProcess.Detached(rec.Id, rec.Config, rec.Pid, rec.UseSudo, rec.LogPath, probe);
+                    _log($"[easytier] Reattached to running network \"{rec.Config.DisplayName}\" (PID {rec.Pid})");
+                    adopted++;
+                }
+                else
+                {
+                    TryDeleteFile(file);
+                }
+            }
+            catch
+            {
+                TryDeleteFile(file);
+            }
+        }
+        return adopted;
+    }
+
+    private string? CoresDir => _dataDir is null ? null : Path.Combine(_dataDir, "cores");
+    private string? LogsDir => _dataDir is null ? null : Path.Combine(_dataDir, "logs");
+
+    private static string SanitizeFileId(string id)
+    {
+        var chars = id.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_').ToArray();
+        var s = new string(chars).Trim('_');
+        return string.IsNullOrEmpty(s) ? "default" : s;
+    }
+
+    private string? CoreRecordPath(string id) =>
+        CoresDir is { } d ? Path.Combine(d, SanitizeFileId(id) + ".json") : null;
+
+    internal void SaveDetachedCoreRecord(DetachedCoreRecord record)
+    {
+        var path = CoreRecordPath(record.Id);
+        if (path is null) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, JsonSerializer.Serialize(record));
+        }
+        catch
+        {
+        }
+    }
+
+    private void DeleteDetachedCoreRecord(string id)
+    {
+        var path = CoreRecordPath(id);
+        if (path is not null) TryDeleteFile(path);
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) File.Delete(path); } catch { }
+    }
+
+    internal static bool IsEasyTierPidAlive(int pid)
+    {
+        if (pid <= 0) return false;
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                var statusPath = $"/proc/{pid}/status";
+                var cmdlinePath = $"/proc/{pid}/cmdline";
+                if (!File.Exists(cmdlinePath)) return false;
+                if (File.Exists(statusPath))
+                {
+                    foreach (var line in File.ReadLines(statusPath))
+                    {
+                        if (line.StartsWith("State:", StringComparison.Ordinal))
+                        {
+                            if (line.Contains("\tZ", StringComparison.Ordinal) || line.Contains(" Z ", StringComparison.Ordinal))
+                                return false;
+                            break;
+                        }
+                    }
+                }
+                var raw = File.ReadAllText(cmdlinePath).Replace('\0', ' ');
+                return raw.Contains("easytier-core", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        try
+        {
+            using var p = Process.GetProcessById(pid);
+            return !p.HasExited;
+        }
+        catch
+        {
+            return false;
         }
     }
 
@@ -296,9 +436,12 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         }
 
         var id = string.IsNullOrWhiteSpace(config.Id) ? $"emcp-{config.Name}" : config.Id;
-        if (_managedCores.ContainsKey(id))
+        if (_managedCores.TryGetValue(id, out var existing))
         {
-            return (true, $"Network '{config.Name}' is already running");
+            if (!existing.HasExited)
+                return (true, $"Network '{config.DisplayName}' is already running (PID {existing.Pid})");
+            _managedCores.TryRemove(id, out _);
+            DeleteDetachedCoreRecord(id);
         }
 
         bool useSudo = false;
@@ -316,6 +459,45 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         var args = BuildEasyTierArgs(config, includeFec: true);
         try
         {
+            if (OperatingSystem.IsLinux() && _dataDir is not null)
+            {
+                var logDir = LogsDir!;
+                Directory.CreateDirectory(logDir);
+                var logPath = Path.Combine(logDir, $"easytier-{SanitizeFileId(id)}.log");
+                long logOffset = File.Exists(logPath) ? new FileInfo(logPath).Length : 0;
+
+                var pid = SpawnDetachedLinuxCore(corePath, args, useSudo, logPath);
+                if (pid <= 0) return (false, "Failed to start detached easytier-core process");
+
+                if (config.Fec)
+                {
+                    var earlyErr = await ProbeEarlyUnsupportedFecDetachedAsync(pid, logPath, logOffset, ct).ConfigureAwait(false);
+                    if (earlyErr is not null)
+                    {
+                        fecDowngraded = true;
+                        _log($"[easytier:{config.Name}] Core rejected UDP FEC flags ({earlyErr}); retrying without FEC (requires EasyTier 2.7.1+)");
+                        pid = SpawnDetachedLinuxCore(corePath, BuildEasyTierArgs(config, includeFec: false), useSudo, logPath);
+                        if (pid <= 0) return (false, "Failed to start detached easytier-core process");
+                    }
+                }
+
+                var managedDetached = ManagedCoreProcess.Detached(id, config, pid, useSudo, logPath, IsEasyTierPidAlive);
+                _managedCores[id] = managedDetached;
+                SaveDetachedCoreRecord(new DetachedCoreRecord
+                {
+                    Id = id,
+                    Pid = pid,
+                    UseSudo = useSudo,
+                    LogPath = logPath,
+                    Config = config
+                });
+                _log($"[easytier] Started detached network \"{config.DisplayName}\" (PID {pid}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)}, fec={(config.Fec && !fecDowngraded ? "on" : "off")})");
+                RefreshSnapshot();
+                return fecDowngraded
+                    ? (true, $"Started easytier-core (PID {pid}) without FEC (core < 2.7.1)")
+                    : (true, $"Started easytier-core (PID {pid}), waiting for virtual IP...");
+            }
+
             var proc = SpawnCore(corePath, args, useSudo);
             if (proc is null) return (false, "Failed to start easytier-core process");
 
@@ -333,7 +515,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
                 }
             }
 
-            var managed = new ManagedCoreProcess(id, config, proc);
+            var managed = ManagedCoreProcess.Attached(id, config, proc);
             _managedCores[id] = managed;
             _ = Task.Run(() => DrainOutputAsync(managed));
             _log($"[easytier] Started network \"{config.Name}\" (PID {proc.Id}, proxy={EmcpNetworkConfig.NormalizeProxyProtocol(config.ProxyProtocol)}, fec={(config.Fec && !fecDowngraded ? "on" : "off")})");
@@ -472,11 +654,72 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         }
     }
 
+    private static int SpawnDetachedLinuxCore(string corePath, List<string> args, bool useSudo, string logPath)
+    {
+        var psi = new ProcessStartInfo("/bin/sh")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        psi.ArgumentList.Add("-c");
+        psi.ArgumentList.Add("log=\"$1\"; shift; if command -v setsid >/dev/null 2>&1; then setsid \"$@\" </dev/null >>\"$log\" 2>&1 & else nohup \"$@\" </dev/null >>\"$log\" 2>&1 & fi; echo $!");
+        psi.ArgumentList.Add("_");
+        psi.ArgumentList.Add(logPath);
+        if (useSudo)
+        {
+            psi.ArgumentList.Add("sudo");
+            psi.ArgumentList.Add("-n");
+        }
+        psi.ArgumentList.Add(corePath);
+        foreach (var a in args) psi.ArgumentList.Add(a);
+
+        using var launcher = Process.Start(psi);
+        if (launcher is null) return 0;
+        var stdout = launcher.StandardOutput.ReadToEnd().Trim();
+        launcher.WaitForExit(3000);
+        return int.TryParse(stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).LastOrDefault()?.Trim(), out var pid) ? pid : 0;
+    }
+
+    private static async Task<string?> ProbeEarlyUnsupportedFecDetachedAsync(int pid, string logPath, long logOffset, CancellationToken ct)
+    {
+        try
+        {
+            var deadline = DateTime.UtcNow.AddMilliseconds(450);
+            while (DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(50, ct).ConfigureAwait(false);
+                if (!IsEasyTierPidAlive(pid))
+                {
+                    if (!File.Exists(logPath)) return null;
+                    using var fs = new FileStream(logPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                    if (logOffset > 0 && logOffset < fs.Length) fs.Seek(logOffset, SeekOrigin.Begin);
+                    using var sr = new StreamReader(fs);
+                    var err = await sr.ReadToEndAsync(ct).ConfigureAwait(false);
+                    if (err.Contains("enable-udp-fec", StringComparison.OrdinalIgnoreCase)
+                        || err.Contains("unexpected argument", StringComparison.OrdinalIgnoreCase)
+                        || err.Contains("unrecognized", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return err.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault() ?? "unsupported flag";
+                    }
+                    return null;
+                }
+            }
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     public Task<bool> StopManagedNetworkAsync(string id)
     {
+        DeleteDetachedCoreRecord(id);
         if (!_managedCores.TryRemove(id, out var managed)) return Task.FromResult(false);
-        managed.Dispose();
-        _log($"[easytier] Stopped network \"{managed.Config.Name}\"");
+        managed.StopAndKill();
+        _log($"[easytier] Stopped network \"{managed.Config.DisplayName}\" (PID {managed.Pid})");
         RefreshSnapshot();
         return Task.FromResult(true);
     }
@@ -486,6 +729,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
 
     private async Task DrainOutputAsync(ManagedCoreProcess managed)
     {
+        if (managed.Process is null) return;
         try
         {
             while (await managed.Process.StandardError.ReadLineAsync().ConfigureAwait(false) is { } line)
@@ -687,7 +931,11 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1) return;
         _cts.Cancel();
-        foreach (var m in _managedCores.Values) m.Dispose();
+        // 解耦：退出或重启 emcp 时不终止独立运行的 easytier-core 进程，仅释放非独立子进程句柄
+        foreach (var m in _managedCores.Values)
+        {
+            if (!m.IsDetached) m.StopAndKill();
+        }
         _managedCores.Clear();
         await _discovery.DisposeAsync().ConfigureAwait(false);
         await _portGateway.DisposeAsync().ConfigureAwait(false);
@@ -698,27 +946,114 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         _cts.Dispose();
     }
 
-    private sealed class ManagedCoreProcess(string id, EmcpNetworkConfig config, Process process) : IDisposable
+    private sealed class ManagedCoreProcess
     {
-        public string Id { get; } = id;
-        public EmcpNetworkConfig Config { get; } = config;
-        public Process Process { get; } = process;
-        public int Pid { get; } = process.Id;
-        public bool HasExited
+        private readonly Func<int, bool>? _pidAliveProbe;
+
+        private ManagedCoreProcess(string id, EmcpNetworkConfig config, Process? process, int pid, bool isDetached, bool useSudo, string? logPath, Func<int, bool>? pidAliveProbe)
         {
-            get { try { return Process.HasExited; } catch { return true; } }
+            Id = id;
+            Config = config;
+            Process = process;
+            Pid = pid;
+            IsDetached = isDetached;
+            UseSudo = useSudo;
+            LogPath = logPath;
+            _pidAliveProbe = pidAliveProbe;
         }
 
-        public void Dispose()
+        public static ManagedCoreProcess Attached(string id, EmcpNetworkConfig config, Process process) =>
+            new(id, config, process, process.Id, isDetached: false, useSudo: false, logPath: null, pidAliveProbe: null);
+
+        public static ManagedCoreProcess Detached(string id, EmcpNetworkConfig config, int pid, bool useSudo, string? logPath, Func<int, bool> pidAliveProbe) =>
+            new(id, config, null, pid, isDetached: true, useSudo: useSudo, logPath: logPath, pidAliveProbe: pidAliveProbe);
+
+        public string Id { get; }
+        public EmcpNetworkConfig Config { get; }
+        public Process? Process { get; }
+        public int Pid { get; }
+        public bool IsDetached { get; }
+        public bool UseSudo { get; }
+        public string? LogPath { get; }
+
+        public bool HasExited
         {
+            get
+            {
+                if (IsDetached)
+                    return !(_pidAliveProbe?.Invoke(Pid) ?? IsEasyTierPidAlive(Pid));
+                try { return Process?.HasExited ?? true; } catch { return true; }
+            }
+        }
+
+        public void StopAndKill()
+        {
+            if (IsDetached)
+            {
+                KillDetachedProcess(Pid, UseSudo);
+                return;
+            }
             try
             {
-                if (!Process.HasExited) Process.Kill(entireProcessTree: true);
+                if (Process is not null && !Process.HasExited) Process.Kill(entireProcessTree: true);
             }
             catch
             {
             }
-            try { Process.Dispose(); } catch { }
+            try { Process?.Dispose(); } catch { }
+        }
+
+        private static void KillDetachedProcess(int pid, bool useSudo)
+        {
+            if (pid <= 0) return;
+            if (OperatingSystem.IsLinux())
+            {
+                RunKillCommand("-TERM", $"-{pid}", useSudo);
+                RunKillCommand("-TERM", $"{pid}", useSudo);
+                var deadline = DateTime.UtcNow.AddMilliseconds(1200);
+                while (DateTime.UtcNow < deadline && IsEasyTierPidAlive(pid))
+                    Thread.Sleep(50);
+                if (IsEasyTierPidAlive(pid))
+                {
+                    RunKillCommand("-KILL", $"-{pid}", useSudo);
+                    RunKillCommand("-KILL", $"{pid}", useSudo);
+                }
+                return;
+            }
+            try
+            {
+                using var p = Process.GetProcessById(pid);
+                if (!p.HasExited) p.Kill(entireProcessTree: true);
+            }
+            catch
+            {
+            }
+        }
+
+        private static void RunKillCommand(string signal, string target, bool useSudo)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo(useSudo ? "sudo" : "kill")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                if (useSudo)
+                {
+                    psi.ArgumentList.Add("-n");
+                    psi.ArgumentList.Add("kill");
+                }
+                psi.ArgumentList.Add(signal);
+                psi.ArgumentList.Add(target);
+                using var p = Process.Start(psi);
+                p?.WaitForExit(1500);
+            }
+            catch
+            {
+            }
         }
     }
 }

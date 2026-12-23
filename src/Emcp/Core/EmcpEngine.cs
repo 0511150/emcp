@@ -168,7 +168,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             EmcpLang.SetLanguage(_settings.Language);
         _deviceId = LoadOrCreateDeviceId();
         _adapters = CliAppAdapters.CreateAll(_env);
-        _network = new StandaloneNetworkHost(msg => Log("NET", msg), gatewayPort, enableNetworkServices);
+        _network = new StandaloneNetworkHost(msg => Log("NET", msg), gatewayPort, enableNetworkServices, _dataDir);
         _gateway = new Gateway(this, catalogPort: gatewayPort, deferCatalog: true);
 
         _network.SetUntrustedNetworks(_settings.UntrustedNetworks);
@@ -290,9 +290,14 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         // 始终自动为已安装的 AI 工具注册热加载（与桌面端 MCP 插件一致，不可关闭）
         _ = Task.Run(EnsureInstalledGatewaysRegisteredAsync, _cts.Token);
 
-        // 自动连接所有已保存且未被用户手动关闭的 EasyTier 网络
+        // 自动连接所有已保存且未被用户手动关闭的 EasyTier 网络（已在后台运行的直接复用，不重连）
         foreach (var net in _settings.SavedNetworks.Where(n => !n.ManuallyStopped).ToList())
         {
+            if (_network.IsManagedNetworkRunning(net.Id))
+            {
+                Log("NET", $"Network \"{net.DisplayName}\" already running (reattached, no reconnect)");
+                continue;
+            }
             var (ok, msg) = await _network.StartManagedNetworkAsync(net, ct).ConfigureAwait(false);
             Log(ok ? "NET" : "WARN", msg);
         }

@@ -739,4 +739,71 @@ public sealed class EmcpTests
         Assert.False(EmcpEngine.IsReexportedShellEntry("tripo"));
         Assert.False(engine2.ShellAdmin);
     }
+
+    [Fact]
+    public async Task DetachedEasyTierCore_SurvivesHostRestart_AndNetworkPaneUsesOneToThreeRatio()
+    {
+        using var tmp = new TempDir("emcp-detached-core");
+        var dataDir = Path.Combine(tmp.Path, "data");
+        var cfg = new Emcp.Net.EmcpNetworkConfig
+        {
+            Id = "home-lab",
+            ConfigName = "Home Lab",
+            Name = "Private",
+            Secret = "sec",
+            PeerUrl = "lan.05s.us"
+        };
+
+        // Simulate a running detached core record persisted on disk
+        await using (var host1 = new Emcp.Net.StandaloneNetworkHost(enableNetworkServices: false, dataDirectory: dataDir))
+        {
+            host1.SaveDetachedCoreRecord(new Emcp.Net.DetachedCoreRecord
+            {
+                Id = cfg.Id,
+                Pid = 424242,
+                UseSudo = false,
+                LogPath = Path.Combine(dataDir, "logs", "easytier-home-lab.log"),
+                Config = cfg
+            });
+            host1.SaveDetachedCoreRecord(new Emcp.Net.DetachedCoreRecord
+            {
+                Id = "dead-net",
+                Pid = 999999,
+                Config = new Emcp.Net.EmcpNetworkConfig { Id = "dead-net", Name = "Dead" }
+            });
+
+            int adopted = host1.AdoptDetachedNetworks(pid => pid == 424242);
+            Assert.Equal(1, adopted);
+            Assert.True(host1.IsManagedNetworkRunning("home-lab"));
+            Assert.False(host1.IsManagedNetworkRunning("dead-net"));
+        }
+
+        // After host1 DisposeAsync(), detached core record must still exist on disk (not killed on exit/restart)
+        var coreFile = Path.Combine(dataDir, "cores", "home-lab.json");
+        Assert.True(File.Exists(coreFile));
+        Assert.False(File.Exists(Path.Combine(dataDir, "cores", "dead-net.json")));
+
+        // New host instance adopts the same running PID without reconnecting
+        await using (var host2 = new Emcp.Net.StandaloneNetworkHost(enableNetworkServices: false, dataDirectory: dataDir))
+        {
+            Assert.Equal(1, host2.AdoptDetachedNetworks(pid => pid == 424242));
+            Assert.True(host2.IsManagedNetworkRunning("home-lab"));
+            var running = host2.GetManagedNetworks();
+            Assert.Single(running);
+            Assert.Equal(424242, running[0].Pid);
+            Assert.True(running[0].Running);
+        }
+
+        // Verify Network & System view: 1:3 top:bottom ratio (bodyH=32 -> topH=8, logY=10) and no peer list in Network box
+        var env = MakeTempEnv(tmp.Path);
+        await using var engine = new EmcpEngine(dataDirectory: dataDir, env: env, workingDirectory: tmp.Path, enableNetworkServices: false);
+        EmcpLang.SetLanguage("en");
+        var tui = new EmcpTui(engine) { CurrentTab = TuiTab.Settings };
+        var lines = tui.RenderFrame(100, 36).ToPlainLines(); // bodyY=2, bodyH=32 => topH=8 => Activity Log header at row 10
+        Assert.Contains("Network", lines[2]);
+        Assert.DoesNotContain("peers", lines[2]);
+        Assert.Contains("System", lines[2]);
+        Assert.Contains("Activity Log", lines[10]);
+        EmcpLang.SetLanguage(null);
+    }
 }
