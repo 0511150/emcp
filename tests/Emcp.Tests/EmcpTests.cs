@@ -440,6 +440,7 @@ public sealed class EmcpTests
         Assert.Contains("EMCP_EASYTIER_CHANNEL", content);
         Assert.Contains("Latest Stable", content);
         Assert.Contains("Latest Beta", content);
+        Assert.Contains("cap_net_admin,cap_net_raw+ep", content);
     }
 
     [Fact]
@@ -618,5 +619,34 @@ public sealed class EmcpTests
         });
         Assert.Contains("ws://relay.example.com:11011", args);
         Assert.Contains("ws://relay.example.com:443", args);
+    }
+
+    [Fact]
+    public void LinuxCorePrivilege_GrantsSetcapOrFallsBackToSudo_AndErrorsClearlyWhenUnprivileged()
+    {
+        // Already has cap_net_admin -> launch directly without sudo
+        var direct = Emcp.Net.StandaloneNetworkHost.ResolveLinuxCoreLaunch(
+            "/home/u/.local/bin/easytier-core", isRoot: false, hasCap: true, () => false, () => false);
+        Assert.True(direct.Ok);
+        Assert.False(direct.UseSudo);
+
+        // Missing cap, sudo setcap succeeds -> launch directly without sudo
+        var granted = Emcp.Net.StandaloneNetworkHost.ResolveLinuxCoreLaunch(
+            "/home/u/.local/bin/easytier-core", isRoot: false, hasCap: false, () => true, () => false);
+        Assert.True(granted.Ok);
+        Assert.False(granted.UseSudo);
+        Assert.Contains("cap_net_admin", granted.Message);
+
+        // setcap unavailable, passwordless sudo works -> launch via sudo -n
+        var sudoFallback = Emcp.Net.StandaloneNetworkHost.ResolveLinuxCoreLaunch(
+            "/home/u/.local/bin/easytier-core", isRoot: false, hasCap: false, () => false, () => true);
+        Assert.True(sudoFallback.Ok);
+        Assert.True(sudoFallback.UseSudo);
+
+        // Neither cap nor passwordless sudo -> fail immediately with actionable setcap command
+        var blocked = Emcp.Net.StandaloneNetworkHost.ResolveLinuxCoreLaunch(
+            "/home/u/.local/bin/easytier-core", isRoot: false, hasCap: false, () => false, () => false);
+        Assert.False(blocked.Ok);
+        Assert.Contains("sudo setcap cap_net_admin,cap_net_raw+ep", blocked.Message);
     }
 }

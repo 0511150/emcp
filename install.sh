@@ -256,6 +256,22 @@ if [ -n "$ET_CLI_BIN" ] && [ -s "$ET_CLI_BIN" ]; then
 fi
 echo "Installed EasyTier Core (${ET_CHANNEL}) -> ${INSTALL_DIR}/easytier-core (${ET_VER})"
 
+# Grant CAP_NET_ADMIN/CAP_NET_RAW to easytier-core so non-root users can create TUN without sudo
+SETCAP_BIN=""
+for p in /usr/sbin/setcap /sbin/setcap /usr/bin/setcap /bin/setcap; do
+  if [ -x "$p" ]; then SETCAP_BIN="$p"; break; fi
+done
+if [ -n "$SETCAP_BIN" ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    "$SETCAP_BIN" cap_net_admin,cap_net_raw+ep "${INSTALL_DIR}/easytier-core" 2>/dev/null || true
+  elif command -v sudo >/dev/null 2>&1 && sudo -n "$SETCAP_BIN" cap_net_admin,cap_net_raw+ep "${INSTALL_DIR}/easytier-core" 2>/dev/null; then
+    echo "Granted CAP_NET_ADMIN capability to ${INSTALL_DIR}/easytier-core"
+  else
+    echo "Note: to connect EasyTier networks without sudo, run once:"
+    echo "  sudo ${SETCAP_BIN} cap_net_admin,cap_net_raw+ep ${INSTALL_DIR}/easytier-core"
+  fi
+fi
+
 # 8. Download and verify emcp
 TMP_BIN="${TMP_DIR}/emcp"
 URL="https://github.com/${REPO}/releases/latest/download/emcp-linux-${ARCH}"

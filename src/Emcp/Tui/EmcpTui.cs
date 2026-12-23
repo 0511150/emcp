@@ -553,7 +553,8 @@ public sealed class EmcpTui
             case ModalKind.Inspect:
                 if (key.Key == ConsoleKey.UpArrow) _inspectScroll = Math.Max(0, _inspectScroll - 1);
                 else if (key.Key == ConsoleKey.DownArrow) _inspectScroll = Math.Min(Math.Max(0, _inspectLines.Count - 1), _inspectScroll + 1);
-                else if (key.Key is ConsoleKey.Enter or ConsoleKey.Spacebar) _modal = ModalKind.None;
+                else if (key.Key == ConsoleKey.Spacebar) _inspectScroll = Math.Min(Math.Max(0, _inspectLines.Count - 1), _inspectScroll + 8);
+                else if (key.Key == ConsoleKey.Enter) _modal = ModalKind.None;
                 return;
 
             case ModalKind.McpActions:
@@ -728,12 +729,6 @@ public sealed class EmcpTui
                 }
                 return;
             case ConsoleKey.Enter:
-                if (_formFieldIndex < _formFields.Count - 1)
-                {
-                    _formFieldIndex++;
-                    _formCursor = _formFields[_formFieldIndex].Value.Length;
-                    return;
-                }
                 await SubmitFormModalAsync(ct).ConfigureAwait(false);
                 return;
             default:

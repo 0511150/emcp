@@ -7,6 +7,7 @@ using System.Text.Json;
 using EasyTierExt.Contracts.Ipc;
 using EasyTierExt.Contracts.Models;
 using EasyTierExt.HostCore.Configuration;
+using EasyTierExt.HostCore.Core;
 using EasyTierExt.HostCore.Discovery;
 using EasyTierExt.HostCore.Gateway;
 using EasyTierExt.PluginKit;
@@ -286,11 +287,22 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
             return (true, $"Network '{config.Name}' is already running");
         }
 
+        bool useSudo = false;
+        if (OperatingSystem.IsLinux())
+        {
+            var (okPriv, sudoFallback, privMsg) = PrepareLinuxCorePrivilege(corePath);
+            if (!okPriv)
+                return (false, privMsg);
+            useSudo = sudoFallback;
+            if (!string.IsNullOrEmpty(privMsg))
+                _log($"[easytier] {privMsg}");
+        }
+
         bool fecDowngraded = false;
         var args = BuildEasyTierArgs(config, includeFec: true);
         try
         {
-            var proc = SpawnCore(corePath, args);
+            var proc = SpawnCore(corePath, args, useSudo);
             if (proc is null) return (false, "Failed to start easytier-core process");
 
             if (config.Fec)
@@ -302,7 +314,7 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
                     try { proc.Dispose(); } catch { }
                     fecDowngraded = true;
                     _log($"[easytier:{config.Name}] Core rejected UDP FEC flags ({earlyErr}); retrying without FEC (requires EasyTier 2.7.1+)");
-                    proc = SpawnCore(corePath, BuildEasyTierArgs(config, includeFec: false));
+                    proc = SpawnCore(corePath, BuildEasyTierArgs(config, includeFec: false), useSudo);
                     if (proc is null) return (false, "Failed to start easytier-core process");
                 }
             }
@@ -322,16 +334,101 @@ public sealed class StandaloneNetworkHost : IGatewayRegistrar, IAsyncDisposable
         }
     }
 
-    private static Process? SpawnCore(string corePath, List<string> args)
+    internal static (bool Ok, bool UseSudo, string Message) ResolveLinuxCoreLaunch(
+        string corePath,
+        bool isRoot,
+        bool hasCap,
+        Func<bool> trySudoSetcap,
+        Func<bool> canPasswordlessSudo)
+    {
+        if (isRoot || hasCap)
+            return (true, false, string.Empty);
+
+        if (trySudoSetcap())
+            return (true, false, $"Granted cap_net_admin,cap_net_raw+ep to {corePath}");
+
+        if (canPasswordlessSudo())
+            return (true, true, "Launching easytier-core via passwordless sudo");
+
+        return (false, false,
+            $"easytier-core lacks CAP_NET_ADMIN (Operation not permitted). Run once: sudo setcap cap_net_admin,cap_net_raw+ep {corePath} (or run emcp with sudo).");
+    }
+
+    private static (bool Ok, bool UseSudo, string Message) PrepareLinuxCorePrivilege(string corePath)
+    {
+        var probe = LinuxCoreProbe.Detect(corePath);
+        return ResolveLinuxCoreLaunch(
+            corePath,
+            probe.IsRoot,
+            probe.HasCapability,
+            trySudoSetcap: () => TryGrantNetAdminViaSudoSetcap(corePath, probe),
+            canPasswordlessSudo: CanPasswordlessSudo);
+    }
+
+    private static bool TryGrantNetAdminViaSudoSetcap(string corePath, LinuxCoreProbe probe)
+    {
+        if (probe.IsNosuid || probe.SetcapPath is null || ProcessLauncher.Resolve("sudo") is null) return false;
+        try
+        {
+            var psi = new ProcessStartInfo("sudo")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add("-n");
+            psi.ArgumentList.Add(probe.SetcapPath);
+            psi.ArgumentList.Add(LinuxCorePrivilege.Capabilities);
+            psi.ArgumentList.Add(corePath);
+            using var p = Process.Start(psi);
+            if (p is null || !p.WaitForExit(3000) || p.ExitCode != 0) return false;
+            return LinuxCoreProbe.Detect(corePath).HasCapability;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool CanPasswordlessSudo()
+    {
+        if (ProcessLauncher.Resolve("sudo") is null) return false;
+        try
+        {
+            var psi = new ProcessStartInfo("sudo")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add("-n");
+            psi.ArgumentList.Add("true");
+            using var p = Process.Start(psi);
+            return p is not null && p.WaitForExit(2000) && p.ExitCode == 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static Process? SpawnCore(string corePath, List<string> args, bool useSudo = false)
     {
         var psi = new ProcessStartInfo
         {
-            FileName = corePath,
+            FileName = useSudo ? "sudo" : corePath,
             UseShellExecute = false,
             CreateNoWindow = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
+        if (useSudo)
+        {
+            psi.ArgumentList.Add("-n");
+            psi.ArgumentList.Add(corePath);
+        }
         foreach (var a in args) psi.ArgumentList.Add(a);
         return Process.Start(psi);
     }
