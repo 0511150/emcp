@@ -277,11 +277,15 @@ public sealed class EmcpTests
         Assert.Contains("Show CLI Tools: Remote Only", sysText);
         Assert.DoesNotContain("remote_only", sysText);
 
-        // Open Mount & Actions modal with Enter (EN)
+        // Open Mount & Actions modal with Enter (EN): must ONLY show installed CLIs (no "(not found)" rows)
+        Directory.CreateDirectory(Path.Combine(env.Home, ".claude"));
+        engine.ReloadAllApps();
         tui.CurrentTab = TuiTab.Mcps;
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));
         var mountFrame = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
         Assert.Contains("Mount & Actions", mountFrame);
+        Assert.Contains("Claude Code", mountFrame);
+        Assert.DoesNotContain("(not found)", mountFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
         // Pressing 'q' must NOT quit; RightArrow switches tab to Network
@@ -336,10 +340,12 @@ public sealed class EmcpTests
         Assert.DoesNotContain("public.easytier.top:11010tcp://", toggledFrame);
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\x1b', ConsoleKey.Escape, false, false, false));
 
-        // System tab must include Uninstall emcp... entry and open safe confirmation modal defaulting to Cancel
+        // System tab must render Uninstall emcp... in red (BoldRed ANSI) and open safe confirmation modal
         tui.CurrentTab = TuiTab.System;
-        var sysWithUninstall = string.Join("\n", tui.RenderFrame(108, 28).ToPlainLines());
+        var sysBuf = tui.RenderFrame(108, 28);
+        var sysWithUninstall = string.Join("\n", sysBuf.ToPlainLines());
         Assert.Contains("Uninstall emcp...", sysWithUninstall);
+        Assert.Contains("\x1b[0;1;31m   × Uninstall emcp...", sysBuf.BuildAnsiFrame());
         for (int s = 0; s < 6; s++)
             await tui.HandleKeyAsync(new ConsoleKeyInfo('\0', ConsoleKey.DownArrow, false, false, false));
         await tui.HandleKeyAsync(new ConsoleKeyInfo('\r', ConsoleKey.Enter, false, false, false));

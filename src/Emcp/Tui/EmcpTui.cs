@@ -70,7 +70,7 @@ public sealed class EmcpTui
         LocalMcpRow? Local,
         RemoteServiceView? Remote);
 
-    private sealed record MenuAction(string Id, string Label, bool Highlight = false);
+    private sealed record MenuAction(string Id, string Label, bool Highlight = false, bool Danger = false);
 
     public EmcpTui(EmcpEngine engine)
     {
@@ -375,7 +375,7 @@ public sealed class EmcpTui
             new("cli_mode", T($"Show CLI Tools: {FormatCliMode(_engine.CliDisplayMode)}", $"命令行工具显示：{FormatCliMode(_engine.CliDisplayMode)}")),
             new("admin_shell", T($"Admin Shell: {(_engine.ShellAdmin ? "ON" : "OFF")}", $"管理员终端：{(_engine.ShellAdmin ? "开启" : "关闭")}")),
             new("lang", T("Language: English (Enter to switch)", "界面语言：简体中文（回车切换）")),
-            new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."))
+            new("uninstall", T("× Uninstall emcp...", "× 卸载 emcp..."), Danger: true)
         ];
     }
 
@@ -401,9 +401,9 @@ public sealed class EmcpTui
         foreach (var a in apps)
         {
             bool on = mounted.Contains(a.Id);
+            if (!a.Installed && !on) continue;
             var tag = a.HasHotReloadGateway ? T("[hot-reload]", "[热加载]") : T("[config]", "[配置文件]");
-            var inst = a.Installed ? T("installed", "已安装") : T("not found", "未安装");
-            rows.Add(("app", a.Id, $"{a.Name,-18} ({inst})  {tag}", on, on));
+            rows.Add(("app", a.Id, $"{a.Name,-18}  {tag}", on, on));
         }
 
         if (_mountLocalRow is { Kind: ServiceKind.Http or ServiceKind.Stdio })
@@ -1162,7 +1162,7 @@ public sealed class EmcpTui
             bool sel = i == _selectedIndex;
             if (sel) buf.FillRect(1, row, leftW - 2, 1, CellStyle.SelectedRow);
             var a = actions[i];
-            var style = sel ? CellStyle.SelectedRow : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
+            var style = sel ? CellStyle.SelectedRow : a.Danger ? CellStyle.BoldRed : a.Highlight ? CellStyle.BoldYellow : CellStyle.Default;
             buf.WriteText(2, row++, $" {(sel ? "▸" : " ")} {a.Label}", style, lw);
         }
 
