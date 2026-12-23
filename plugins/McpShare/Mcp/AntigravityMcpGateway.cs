@@ -130,25 +130,9 @@ public sealed class AntigravityMcpGateway : IMcpBackend, IAsyncDisposable
     {
         bool Allowed(int p) => p is >= 1024 and <= 65535 && p != CatalogProtocol.Port && (isPortAllowed?.Invoke(p) ?? true);
         if (Allowed(preferredPort) && Gateway.IsPortFree(preferredPort)) return preferredPort;
-        for (int p = DefaultStartPort; p < DefaultStartPort + 200; p++)
+        for (int p = DefaultStartPort; p <= 65535; p++)
         {
             if (Allowed(p) && Gateway.IsPortFree(p)) return p;
-        }
-        // 默认区间全被占用或被系统保留（如 Hyper-V/WinNAT 排除端口段）时，自适应向操作系统申请任意可用回环端口
-        for (int attempt = 0; attempt < 16; attempt++)
-        {
-            try
-            {
-                using var probe = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-                probe.Start();
-                int port = ((IPEndPoint)probe.LocalEndpoint).Port;
-                probe.Stop();
-                if (Allowed(port)) return port;
-            }
-            catch
-            {
-                break;
-            }
         }
         return 0;
     }

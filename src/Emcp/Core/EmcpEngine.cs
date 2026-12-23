@@ -381,17 +381,15 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         public string DeviceId { get; set; } = string.Empty;
     }
 
-    // ---------------- 三端本地热加载 MCP 网关（Claude Code / Codex / Antigravity） ----------------
+    // ---------------- 本地热加载 MCP 网关（仅需网关的 CLI：Claude Code / Codex；Antigravity 原生监听配置热加载，无需网关） ----------------
 
     private void InitializeLocalMcpGateways()
     {
         _claudeGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("claude", pruned);
         _codexGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("codex", pruned);
-        _antigravityGateway.BackendsPruned += pruned => OnGatewayBackendsPruned("antigravity", pruned);
 
         InitSingleGateway("claude", _claudeGateway, _settings.ClaudeBackends, _settings.ClaudeBackendTimestamps, _settings.ClaudeGatewayPort);
         InitSingleGateway("codex", _codexGateway, _settings.Core.CodexBackends, _settings.Core.CodexBackendTimestamps, _settings.Core.CodexGatewayPort);
-        InitSingleGateway("antigravity", _antigravityGateway, _settings.Core.AntigravityBackends, _settings.Core.AntigravityBackendTimestamps, _settings.Core.AntigravityGatewayPort);
     }
 
     private void InitSingleGateway(
@@ -458,7 +456,6 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     {
         "claude" => _claudeGateway,
         "codex" => _codexGateway,
-        "antigravity" => _antigravityGateway,
         _ => null
     };
 
@@ -466,6 +463,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     {
         var gw = GatewayFor(appId);
         if (gw is null) return false;
+        int minGwPort = Math.Max(CatalogProtocol.DefaultFirstServicePort + 1, _settings.Core.PortStart + 1);
         if (preferredPort <= 0)
         {
             lock (_lock)
@@ -474,20 +472,23 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
                 {
                     "claude" => _settings.ClaudeGatewayPort,
                     "codex" => _settings.Core.CodexGatewayPort,
-                    "antigravity" => _settings.Core.AntigravityGatewayPort,
                     _ => 0
                 };
             }
         }
+        if (preferredPort < minGwPort || preferredPort > _settings.Core.PortEnd)
+            preferredPort = 0;
 
         bool started = gw.EnsureStarted(preferredPort, p =>
         {
             lock (_lock)
             {
-                if (_settings.Core.InPortRange(p)) return false;
+                // 严格遵守端口规划：65000 统一网关，65001 Full Shell Access，65002+ 其他 MCP 与本地热加载网关
+                if (p < minGwPort || p > _settings.Core.PortEnd) return false;
+                if (p == CatalogProtocol.Port || p == CatalogProtocol.DefaultFirstServicePort) return false;
+                if (_settings.Core.Services.Any(s => s.Port == p)) return false;
                 if (appId != "claude" && (p == _claudeGateway.Port || p == _settings.ClaudeGatewayPort)) return false;
                 if (appId != "codex" && (p == _codexGateway.Port || p == _settings.Core.CodexGatewayPort)) return false;
-                if (appId != "antigravity" && (p == _antigravityGateway.Port || p == _settings.Core.AntigravityGatewayPort)) return false;
                 return true;
             }
         });
@@ -548,15 +549,23 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
             }
             if (_adapters.OfType<AntigravityAdapter>().FirstOrDefault() is { } agy && agy.IsInstalled())
             {
-                if (EnsureGatewayStarted("antigravity"))
+                // Antigravity 原生监听 mcp_config.json 热加载，无需 use-unlisted-tools-here 网关；清理历史残留
+                lock (_agyConfigLock)
                 {
-                    lock (_agyConfigLock)
+                    try
                     {
-                        agy.EnsureGatewayRegistered(AntigravityMcpGateway.ServerName, _antigravityGateway.Url);
+                        var entries = agy.Read();
+                        if (entries.Any(e => AntigravityMcpGateway.IsGatewayServerName(e.Name)))
+                        {
+                            agy.Remove(AntigravityMcpGateway.ServerName);
+                            agy.Remove(AntigravityMcpGateway.LegacyServerName);
+                        }
                     }
-                    ReloadApp("antigravity");
-                    count++;
+                    catch
+                    {
+                    }
                 }
+                ReloadApp("antigravity");
             }
         }, _cts.Token).ConfigureAwait(false);
 
@@ -574,8 +583,7 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         var specs = new (string Id, string Name, AntigravityMcpGateway Gw)[]
         {
             ("claude", "Claude Code CLI", _claudeGateway),
-            ("codex", "Codex CLI", _codexGateway),
-            ("antigravity", "Antigravity CLI", _antigravityGateway)
+            ("codex", "Codex CLI", _codexGateway)
         };
 
         foreach (var (id, name, gw) in specs)
@@ -974,14 +982,38 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
     private bool AssignPortsLocked()
     {
         bool changed = false;
+        int shellPort = CatalogProtocol.DefaultFirstServicePort; // 65001 专用于 Full Shell Access
+        int firstOtherPort = Math.Max(shellPort + 1, _settings.Core.PortStart + 1); // 65002+
+
+        // 1. 确保 Full Shell Access 固定占用 65001
+        if (_settings.Core.Services.FirstOrDefault(s => s.Kind == ServiceKind.Shell) is { } shellSvc)
+        {
+            foreach (var other in _settings.Core.Services.Where(x => x.Id != shellSvc.Id && x.Port == shellPort))
+            {
+                other.Port = 0;
+                changed = true;
+            }
+            if (shellSvc.Port != shellPort)
+            {
+                shellSvc.Port = shellPort;
+                changed = true;
+            }
+        }
+
+        // 2. 其他 MCP / CLI 服务严格分配 65002+
         foreach (var s in _settings.Core.Services)
         {
-            bool bad = s.Port == 0 || s.Port == CatalogProtocol.Port || !_settings.Core.InPortRange(s.Port)
+            if (s.Kind == ServiceKind.Shell) continue;
+            bool bad = s.Port < firstOtherPort || s.Port > _settings.Core.PortEnd
+                || s.Port == CatalogProtocol.Port || s.Port == shellPort
+                || IsGatewayPortLocked(s.Port)
                 || _settings.Core.Services.Any(x => x.Id != s.Id && x.Port == s.Port);
             if (!bad) continue;
             int wanted = s.Kind == ServiceKind.Http && Uri.TryCreate(s.Definition.Url, UriKind.Absolute, out var u) ? u.Port : 0;
             s.Port = 0;
-            s.Port = wanted > 0 && wanted != CatalogProtocol.Port && _settings.Core.InPortRange(wanted)
+            s.Port = wanted >= firstOtherPort && wanted <= _settings.Core.PortEnd
+                && wanted != CatalogProtocol.Port && wanted != shellPort
+                && !IsGatewayPortLocked(wanted)
                 && !_settings.Core.Services.Any(x => x.Id != s.Id && x.Port == wanted)
                 ? wanted
                 : AllocatePortLocked(s.Id);
@@ -990,11 +1022,17 @@ public sealed class EmcpEngine : IGatewayHost, IAsyncDisposable
         return changed;
     }
 
+    private bool IsGatewayPortLocked(int port) =>
+        port > 0 && (port == _claudeGateway.Port || port == _settings.ClaudeGatewayPort
+            || port == _codexGateway.Port || port == _settings.Core.CodexGatewayPort);
+
     private int AllocatePortLocked(string? exceptServiceId = null)
     {
-        for (int p = _settings.Core.PortStart; p <= _settings.Core.PortEnd; p++)
+        int start = Math.Max(CatalogProtocol.DefaultFirstServicePort + 1, _settings.Core.PortStart + 1);
+        for (int p = start; p <= _settings.Core.PortEnd; p++)
         {
-            if (p == CatalogProtocol.Port) continue;
+            if (p == CatalogProtocol.Port || p == CatalogProtocol.DefaultFirstServicePort) continue;
+            if (IsGatewayPortLocked(p)) continue;
             if (_settings.Core.Services.Any(s => s.Id != exceptServiceId && s.Port == p)) continue;
             if (!Gateway.IsPortFree(p)) continue;
             return p;

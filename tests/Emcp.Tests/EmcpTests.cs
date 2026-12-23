@@ -108,16 +108,19 @@ public sealed class EmcpTests
 
         Assert.True(engine.EnsureGatewayStarted("claude"));
         Assert.True(engine.EnsureGatewayStarted("codex"));
-        Assert.True(engine.EnsureGatewayStarted("antigravity"));
+        // Antigravity 原生支持配置文件热加载，不启动 gateway
+        Assert.False(engine.EnsureGatewayStarted("antigravity"));
+        Assert.InRange(engine.ClaudeGateway.Port, 65002, 65535);
+        Assert.InRange(engine.CodexGateway.Port, 65002, 65535);
+        Assert.NotEqual(engine.ClaudeGateway.Port, engine.CodexGateway.Port);
 
         var results = await engine.TestHotReloadGatewaysAsync();
-        Assert.Equal(3, results.Count);
+        Assert.Equal(2, results.Count);
         Assert.All(results, r => Assert.True(r.Ok, $"{r.AppName}: {r.Detail}"));
 
-        // 仅原生不支持 list_changed 的 Codex 启用 compatTools (3 个元工具)；Claude & Antigravity 使用原生 list_changed (0 个元工具)
+        // 仅原生不支持热加载的 Codex 启用 compatTools (3 个元工具)；Claude 使用原生 list_changed (0 个元工具)
         Assert.Equal(0, results.Single(r => r.AppId == "claude").ToolCount);
         Assert.Equal(3, results.Single(r => r.AppId == "codex").ToolCount);
-        Assert.Equal(0, results.Single(r => r.AppId == "antigravity").ToolCount);
     }
 
     [Fact]
@@ -138,20 +141,28 @@ public sealed class EmcpTests
             enableNetworkServices: false);
 
         engine.ReloadAllApps();
-        var (ok, _) = engine.MountToApp("antigravity", "remote-tool", McpDefinition.ForUrl("http://10.10.10.2:65001/mcp"), "copy");
+        // 验证端口规划：Full Shell Access 固定 65001，其余服务 65002+
+        var shellRow = engine.GetLocalRows().Single(r => r.Kind == ServiceKind.Shell);
+        Assert.Equal(65001, shellRow.Port);
+        var (addedDemo, _) = engine.AddLocalMcp("port-check-mcp", McpDefinition.ForUrl("http://127.0.0.1:18123/mcp"));
+        Assert.True(addedDemo);
+        var demoRow = engine.GetLocalRows().Single(r => r.Name == "port-check-mcp");
+        Assert.InRange(demoRow.Port, 65002, 65535);
+
+        // Antigravity 原生支持配置文件热加载，直接写 mcp_config.json，不挂 use-unlisted-tools-here 网关
+        var (ok, _) = engine.MountToApp("antigravity", "remote-tool", McpDefinition.ForUrl("http://10.10.10.2:65002/mcp"), "copy");
         Assert.True(ok);
-        Assert.True(engine.AntigravityGateway.Listening);
-        Assert.True(engine.AntigravityGateway.HasBackend("remote-tool"));
+        Assert.False(engine.AntigravityGateway.Listening);
 
         var agyConfig = Path.Combine(env.Home, ".gemini", "config", "mcp_config.json");
         Assert.True(File.Exists(agyConfig));
         var raw = File.ReadAllText(agyConfig);
-        Assert.Contains("\"url\": \"http://10.10.10.2:65001/mcp\"", raw);
-        Assert.Contains(AntigravityMcpGateway.ServerName, raw);
+        Assert.Contains("\"url\": \"http://10.10.10.2:65002/mcp\"", raw);
+        Assert.DoesNotContain(AntigravityMcpGateway.ServerName, raw);
 
         var (uok, _) = engine.UnmountFromApp("antigravity", "remote-tool");
         Assert.True(uok);
-        Assert.False(engine.AntigravityGateway.HasBackend("remote-tool"));
+        Assert.DoesNotContain("remote-tool", File.ReadAllText(agyConfig));
 
         // 项目级 .mcp.json 探测
         var projPath = Path.Combine(tmp.Path, ".mcp.json");
